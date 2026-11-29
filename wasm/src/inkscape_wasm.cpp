@@ -1512,15 +1512,169 @@ public:
         _doc->ensureUpToDate();
         auto box = item->documentGeometricBounds();
         Geom::Point c = box ? box->midpoint() : Geom::Point(0, 0);
-        double kx = std::tan(skewXDeg * M_PI / 180.0);
-        double ky = std::tan(skewYDeg * M_PI / 180.0);
+        return skewObjectAbout(id, skewXDeg, skewYDeg, c.x(), c.y(), true);
+    }
+
+    bool skewObjectAbout(std::string const &id, double skewXDeg, double skewYDeg,
+                         double anchorDocX, double anchorDocY, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        double kx = std::tan(std::clamp(skewXDeg, -65.0, 65.0) * M_PI / 180.0);
+        double ky = std::tan(std::clamp(skewYDeg, -65.0, 65.0) * M_PI / 180.0);
         Geom::Affine skew(1.0, ky, kx, 1.0, 0.0, 0.0);
+        Geom::Point c(anchorDocX, anchorDocY);
         Geom::Affine p2doc = item->i2doc_affine();
         Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
         Geom::Affine doc_xf = Geom::Translate(-c) * skew * Geom::Translate(c);
         item->doWriteTransform(p2doc * doc_xf * parent_i2doc.inverse());
         InkscapeWasm::update_all_connectors(_doc.get());
-        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Skew object"), "");
+        if (doUndo) {
+            Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Skew object"), "");
+        }
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool rotateObjectAbout(std::string const &id, double degrees, double pivotDocX, double pivotDocY, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        Geom::Point pivot(pivotDocX, pivotDocY);
+        Geom::Affine p2doc = item->i2doc_affine();
+        Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
+        Geom::Affine doc_rot = Geom::Translate(-pivot)
+                             * Geom::Rotate(degrees * M_PI / 180.0)
+                             * Geom::Translate(pivot);
+        item->doWriteTransform(p2doc * doc_rot * parent_i2doc.inverse());
+        InkscapeWasm::update_all_connectors(_doc.get());
+        if (doUndo) {
+            Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Rotate object"), "");
+        }
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool swapFillStroke(std::string const &id)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj || !obj->getRepr()) return false;
+        SPCSSAttr *css = sp_repr_css_attr(obj->getRepr(), "style");
+        char const *f = sp_repr_css_property(css, "fill", "none");
+        char const *s = sp_repr_css_property(css, "stroke", "none");
+        std::string fStr = f ? f : "none";
+        std::string sStr = s ? s : "none";
+        sp_repr_css_set_property(css, "fill", sStr.c_str());
+        sp_repr_css_set_property(css, "stroke", fStr.c_str());
+        if (fStr != "none" && !sp_repr_css_property(css, "stroke-width", nullptr)) {
+            sp_repr_css_set_property(css, "stroke-width", "2");
+        }
+        sp_repr_css_set(obj->getRepr(), css, "style");
+        sp_repr_css_attr_unref(css);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Swap fill and stroke"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    // Native Parametric Shape Handles (for live <rect> rx corner-radius & <ellipse>/<circle> handles)
+    std::string getShapeParams(std::string const &id)
+    {
+        auto *item = _find_item(id);
+        if (!item || !item->getRepr()) return "null";
+        _doc->ensureUpToDate();
+        std::string tag = item->getTagName() ? item->getTagName() : "";
+        auto *r = item->getRepr();
+        Geom::Affine aff = item->i2doc_affine();
+        // Only expose direct parametric handles when transform is pure translation (no rotation/skew)
+        if (std::abs(aff[0] - 1.0) > 1e-3 || std::abs(aff[3] - 1.0) > 1e-3 ||
+            std::abs(aff[1]) > 1e-3 || std::abs(aff[2]) > 1e-3) {
+            return "null";
+        }
+        double tx = aff[4], ty = aff[5];
+        std::ostringstream ss;
+        if (tag == "svg:rect" || tag == "rect") {
+            double x = r->getAttributeDouble("x", 0.0) + tx;
+            double y = r->getAttributeDouble("y", 0.0) + ty;
+            double w = r->getAttributeDouble("width", 0.0);
+            double h = r->getAttributeDouble("height", 0.0);
+            double rx = r->getAttributeDouble("rx", 0.0);
+            double ry = r->getAttributeDouble("ry", rx);
+            ss << "{\"kind\":\"rect\",\"x\":" << x << ",\"y\":" << y
+               << ",\"width\":" << w << ",\"height\":" << h
+               << ",\"rx\":" << rx << ",\"ry\":" << ry << "}";
+            return ss.str();
+        }
+        if (tag == "svg:circle" || tag == "circle") {
+            double cx = r->getAttributeDouble("cx", 0.0) + tx;
+            double cy = r->getAttributeDouble("cy", 0.0) + ty;
+            double rad = r->getAttributeDouble("r", 0.0);
+            ss << "{\"kind\":\"circle\",\"cx\":" << cx << ",\"cy\":" << cy
+               << ",\"rx\":" << rad << ",\"ry\":" << rad << "}";
+            return ss.str();
+        }
+        if (tag == "svg:ellipse" || tag == "ellipse") {
+            double cx = r->getAttributeDouble("cx", 0.0) + tx;
+            double cy = r->getAttributeDouble("cy", 0.0) + ty;
+            double rx = r->getAttributeDouble("rx", 0.0);
+            double ry = r->getAttributeDouble("ry", 0.0);
+            ss << "{\"kind\":\"ellipse\",\"cx\":" << cx << ",\"cy\":" << cy
+               << ",\"rx\":" << rx << ",\"ry\":" << ry << "}";
+            return ss.str();
+        }
+        return "null";
+    }
+
+    bool setRectParams(std::string const &id, double xDoc, double yDoc, double w, double h, double rx, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item || !item->getRepr()) return false;
+        Geom::Affine aff = item->i2doc_affine();
+        double tx = aff[4], ty = aff[5];
+        auto *r = item->getRepr();
+        double cw = std::max(2.0, w);
+        double ch = std::max(2.0, h);
+        double crx = std::clamp(rx, 0.0, std::min(cw, ch) * 0.5);
+        r->setAttributeSvgDouble("x", xDoc - tx);
+        r->setAttributeSvgDouble("y", yDoc - ty);
+        r->setAttributeSvgDouble("width", cw);
+        r->setAttributeSvgDouble("height", ch);
+        if (crx > 0.05) {
+            r->setAttributeSvgDouble("rx", crx);
+            r->setAttributeSvgDouble("ry", crx);
+        } else {
+            r->removeAttribute("rx");
+            r->removeAttribute("ry");
+        }
+        InkscapeWasm::update_all_connectors(_doc.get());
+        if (doUndo) {
+            Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Edit rectangle"), "");
+        }
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool setEllipseParams(std::string const &id, double cxDoc, double cyDoc, double rx, double ry, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item || !item->getRepr()) return false;
+        Geom::Affine aff = item->i2doc_affine();
+        double tx = aff[4], ty = aff[5];
+        auto *r = item->getRepr();
+        std::string tag = item->getTagName() ? item->getTagName() : "";
+        r->setAttributeSvgDouble("cx", cxDoc - tx);
+        r->setAttributeSvgDouble("cy", cyDoc - ty);
+        if (tag == "svg:circle" || tag == "circle") {
+            r->setAttributeSvgDouble("r", std::max(1.0, (rx + ry) * 0.5));
+        } else {
+            r->setAttributeSvgDouble("rx", std::max(1.0, rx));
+            r->setAttributeSvgDouble("ry", std::max(1.0, ry));
+        }
+        InkscapeWasm::update_all_connectors(_doc.get());
+        if (doUndo) {
+            Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Edit ellipse"), "");
+        }
         _doc->ensureUpToDate();
         return true;
     }
@@ -2804,6 +2958,12 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("setObjectBBox", &InkscapeSession::setObjectBBox)
         .function("flipObject", &InkscapeSession::flipObject)
         .function("skewObject", &InkscapeSession::skewObject)
+        .function("skewObjectAbout", &InkscapeSession::skewObjectAbout)
+        .function("rotateObjectAbout", &InkscapeSession::rotateObjectAbout)
+        .function("swapFillStroke", &InkscapeSession::swapFillStroke)
+        .function("getShapeParams", &InkscapeSession::getShapeParams)
+        .function("setRectParams", &InkscapeSession::setRectParams)
+        .function("setEllipseParams", &InkscapeSession::setEllipseParams)
         .function("transformObjectMatrix", &InkscapeSession::transformObjectMatrix)
         .function("shapeBuilderRegions", &InkscapeSession::shapeBuilderRegions)
         .function("shapeBuilderCommit", &InkscapeSession::shapeBuilderCommit)

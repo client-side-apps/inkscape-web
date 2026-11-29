@@ -1,5 +1,5 @@
 // Dockable Inkscape Dialogs, Contextual Tool Controls (21 Tools), Palette & Status Bar (Pure JS / Async Worker)
-import { state, PALETTE, GOOGLE_FONT_PRESETS, hexToHsl, hslToHex, subpathsToSvgD, downloadBlob } from './state.js';
+import { state, PALETTES, GOOGLE_FONT_PRESETS, hexToHsl, hslToHex, subpathsToSvgD, downloadBlob, pxToUnit, unitToPx } from './state.js';
 import { saveAutosave } from './persistence.js';
 import { SYMBOLS_LIBRARY, initColorWheel, traceBitmapMultiColor, exportRasterFromPngBuffer } from './pro-tools.js';
 import { PYTHON_EXTENSIONS, runPythonExtension } from './pyodide-ext.js';
@@ -112,15 +112,26 @@ export function initDialogs(actions) {
   });
 
   // Paint Modes (None / Flat / Linear / Radial / Pattern)
+  function updatePaintModeVisibility(mode) {
+    document.querySelectorAll('.pm-btn').forEach((b) => b.classList.toggle('active', b.dataset.pm === mode));
+    // Authentic Inkscape UX: HSV Color Wheel + HSL sliders stay visible for Flat AND Linear/Radial gradients (to recolor active stop live!)
+    document.getElementById('fs-flat-controls').classList.toggle('hidden', mode !== 'flat' && mode !== 'linear' && mode !== 'radial');
+    document.getElementById('fs-grad-controls').classList.toggle('hidden', mode !== 'linear' && mode !== 'radial');
+    document.getElementById('fs-pat-controls').classList.toggle('hidden', mode !== 'pattern');
+    document.getElementById('fs-grad-angle-row').classList.toggle('hidden', mode !== 'linear');
+  }
+
+  function isEditingGradient() {
+    if (state.fsTab === 'style') return false;
+    return (state.paintMode === 'linear' || state.paintMode === 'radial' || state.tool === 'gradient') &&
+      state.gradStops.length >= 2;
+  }
+
   document.querySelectorAll('.pm-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const mode = btn.dataset.pm;
       state.paintMode = mode;
-      document.querySelectorAll('.pm-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.getElementById('fs-flat-controls').classList.toggle('hidden', mode !== 'flat');
-      document.getElementById('fs-grad-controls').classList.toggle('hidden', mode !== 'linear' && mode !== 'radial');
-      document.getElementById('fs-pat-controls').classList.toggle('hidden', mode !== 'pattern');
-      document.getElementById('fs-grad-angle-row').classList.toggle('hidden', mode !== 'linear');
+      updatePaintModeVisibility(mode);
 
       const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
       if (mode === 'none') {
@@ -151,14 +162,14 @@ export function initDialogs(actions) {
   }
   document.getElementById('btn-apply-pat').addEventListener('click', applyPatternToSelection);
 
-  // Interactive HSV Color Wheel + Flat color controls
+  // Interactive HSV Color Wheel + Flat / Active-Gradient-Stop color controls
   const nativeCol = document.getElementById('fs-color-native');
   const hexInput = document.getElementById('fs-color-hex');
   const slH = document.getElementById('fs-h');
   const slS = document.getElementById('fs-s');
   const slL = document.getElementById('fs-l');
 
-  function setFlatColor(hex, commit, fromWheel = false) {
+  function setWheelDisplayOnly(hex, fromWheel = false) {
     if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
     nativeCol.value = hex;
     hexInput.value = hex;
@@ -168,6 +179,57 @@ export function initDialogs(actions) {
     document.getElementById('fs-s-val').textContent = `${s}%`;
     document.getElementById('fs-l-val').textContent = `${l}%`;
     if (!fromWheel && hsvWheelApi) hsvWheelApi.setHex(hex);
+  }
+
+  function syncActiveGradStopToWheel() {
+    if (!state.gradStops.length) return;
+    state.selectedGradStop = Math.max(0, Math.min(state.gradStops.length - 1, state.selectedGradStop));
+    const st = state.gradStops[state.selectedGradStop];
+    const offEl = document.getElementById('grad-stop-offset');
+    if (offEl) offEl.value = String(Math.round(st.offset * 100));
+    const hintEl = document.getElementById('grad-stop-hint');
+    if (hintEl) {
+      hintEl.textContent = `Editing Stop ${state.selectedGradStop + 1}/${state.gradStops.length} (${Math.round(st.offset * 100)}%) — drag wheel or click palette swatch to recolor live.`;
+    }
+    const delBtn = document.getElementById('btn-grad-del-stop');
+    if (delBtn) delBtn.disabled = state.gradStops.length <= 2;
+    if (st.color && /^#[0-9a-f]{6}$/i.test(st.color)) {
+      setWheelDisplayOnly(st.color);
+    }
+    renderGradStopsUI();
+  }
+  state.syncActiveGradStopToWheel = syncActiveGradStopToWheel;
+
+  async function pushGradLiveOrCommit(commit, historyLabel = 'Edit gradient') {
+    if (!state.engine || !state.selectedIds.length) return;
+    if (state.activeGradient) {
+      state.activeGradient.stops = state.gradStops.map((s) => ({ offset: s.offset, color: s.color }));
+      await state.pushActiveGradient(commit);
+      if (commit) {
+        state.recordHistory(historyLabel);
+        await state.refreshUI();
+      }
+      state.render();
+    } else {
+      await applyMultiStopGradient(commit);
+    }
+  }
+
+  function setFlatColor(hex, commit, fromWheel = false) {
+    if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
+    setWheelDisplayOnly(hex, fromWheel);
+
+    // Direct Live Gradient Stop Recoloring (just like desktop Inkscape!)
+    if (isEditingGradient() && state.selectedIds.length) {
+      const idx = Math.max(0, Math.min(state.gradStops.length - 1, state.selectedGradStop));
+      state.gradStops[idx].color = hex;
+      if (state.activeGradient && state.activeGradient.stops[idx]) {
+        state.activeGradient.stops[idx].color = hex;
+      }
+      renderGradStopsUI();
+      pushGradLiveOrCommit(commit, 'Recolor gradient stop');
+      return;
+    }
 
     const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
     if (prop === 'fill') state.defaultFill = hex;
@@ -191,25 +253,106 @@ export function initDialogs(actions) {
     });
     sl.addEventListener('change', async () => {
       if (state.engine && state.selectedIds.length) {
-        await state.engine.call('commitUndo', 'Change color');
-        state.recordHistory('Change color');
+        if (isEditingGradient()) {
+          await pushGradLiveOrCommit(true, 'Recolor gradient stop');
+        } else {
+          await state.engine.call('commitUndo', 'Change color');
+          state.recordHistory('Change color');
+        }
       }
     });
   }
 
-  // Multi-Stop Gradient Editor
+  // Direct Interactive Gradient Ramp & Live Controls (No Apply Button!)
+  const gradBar = document.getElementById('grad-preview-bar');
   const gradAngle = document.getElementById('fs-grad-angle');
-  gradAngle.addEventListener('input', () => {
-    document.getElementById('fs-grad-angle-val').textContent = `${gradAngle.value}°`;
-  });
-  document.getElementById('btn-grad-add-stop').addEventListener('click', async () => {
-    state.gradStops.push({ offset: 0.5, color: state.defaultFill });
+  const gradStopOffset = document.getElementById('grad-stop-offset');
+
+  gradBar.addEventListener('dblclick', async (e) => {
+    const rect = gradBar.getBoundingClientRect();
+    const t = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const newStop = { offset: Number(t.toFixed(3)), color: hexInput.value || state.defaultFill };
+    state.gradStops.push(newStop);
     state.gradStops.sort((a, b) => a.offset - b.offset);
-    renderGradStopsUI();
-    await applyMultiStopGradient(true);
+    state.selectedGradStop = state.gradStops.indexOf(newStop);
+    syncActiveGradStopToWheel();
+    await pushGradLiveOrCommit(true, 'Add gradient stop');
   });
+
+  gradStopOffset.addEventListener('input', () => {
+    const st = state.gradStops[state.selectedGradStop];
+    if (!st) return;
+    st.offset = Math.max(0, Math.min(1, (Number(gradStopOffset.value) || 0) / 100));
+    renderGradStopsUI();
+    pushGradLiveOrCommit(false);
+  });
+  gradStopOffset.addEventListener('change', async () => {
+    const st = state.gradStops[state.selectedGradStop];
+    if (!st) return;
+    state.gradStops.sort((a, b) => a.offset - b.offset);
+    state.selectedGradStop = state.gradStops.indexOf(st);
+    syncActiveGradStopToWheel();
+    await pushGradLiveOrCommit(true, 'Move gradient stop');
+  });
+
+  async function applyGradAngle(commit) {
+    document.getElementById('fs-grad-angle-val').textContent = `${gradAngle.value}°`;
+    if (!state.engine || !state.selectedIds.length) return;
+    const rad = (Number(gradAngle.value) * Math.PI) / 180;
+    const id = state.selectedIds[0];
+    let b = state.bboxes[id];
+    if (!b) {
+      const bj = await state.engine.call('getObjectBBox', id);
+      if (bj && bj !== 'null') { b = JSON.parse(bj); state.bboxes[id] = b; }
+    }
+    b = b || { x: 0, y: 0, width: 100, height: 100 };
+    const mx = b.x + b.width / 2, my = b.y + b.height / 2;
+    const dx = Math.cos(rad) * b.width * 0.5;
+    const dy = Math.sin(rad) * b.height * 0.5;
+    if (state.activeGradient && state.activeGradient.type === 'linear') {
+      state.activeGradient.x1 = mx - dx;
+      state.activeGradient.y1 = my - dy;
+      state.activeGradient.x2 = mx + dx;
+      state.activeGradient.y2 = my + dy;
+      await pushGradLiveOrCommit(commit, 'Rotate gradient angle');
+    } else {
+      await applyMultiStopGradient(commit);
+    }
+  }
+  gradAngle.addEventListener('input', () => applyGradAngle(false));
+  gradAngle.addEventListener('change', () => applyGradAngle(true));
+
+  document.getElementById('btn-grad-add-stop').addEventListener('click', async () => {
+    const i = Math.max(0, Math.min(state.gradStops.length - 1, state.selectedGradStop));
+    const cur = state.gradStops[i];
+    const next = state.gradStops[i + 1] || state.gradStops[i - 1];
+    const off = next ? Number(((cur.offset + next.offset) / 2).toFixed(3)) : 0.5;
+    const added = { offset: off, color: state.defaultFill };
+    state.gradStops.push(added);
+    state.gradStops.sort((a, b) => a.offset - b.offset);
+    state.selectedGradStop = state.gradStops.indexOf(added);
+    syncActiveGradStopToWheel();
+    await pushGradLiveOrCommit(true, 'Add gradient stop');
+  });
+
+  document.getElementById('btn-grad-del-stop').addEventListener('click', async () => {
+    if (state.gradStops.length <= 2) return;
+    state.gradStops.splice(state.selectedGradStop, 1);
+    state.selectedGradStop = Math.max(0, Math.min(state.gradStops.length - 1, state.selectedGradStop));
+    syncActiveGradStopToWheel();
+    await pushGradLiveOrCommit(true, 'Delete gradient stop');
+  });
+
+  document.getElementById('btn-grad-reverse').addEventListener('click', async () => {
+    state.gradStops = state.gradStops
+      .map((s) => ({ offset: Number((1 - s.offset).toFixed(3)), color: s.color }))
+      .sort((a, b) => a.offset - b.offset);
+    state.selectedGradStop = state.gradStops.length - 1 - state.selectedGradStop;
+    syncActiveGradStopToWheel();
+    await pushGradLiveOrCommit(true, 'Reverse gradient');
+  });
+
   document.getElementById('btn-grad-edit-canvas').addEventListener('click', () => state.setTool('gradient'));
-  document.getElementById('btn-apply-grad').addEventListener('click', () => applyMultiStopGradient(true));
 
   async function applyMultiStopGradient(commit) {
     if (!state.engine || !state.selectedIds.length) return;
@@ -233,8 +376,10 @@ export function initDialogs(actions) {
         await state.engine.call('setLinearGradientStops', id, prop, mx - dx, my - dy, mx + dx, my + dy, stopsJson, commit);
       }
     }
-    if (commit) state.recordHistory('Apply gradient');
-    await state.refreshUI();
+    if (commit) {
+      state.recordHistory('Apply gradient');
+      await state.refreshUI();
+    }
     state.render();
   }
 
@@ -829,23 +974,47 @@ export function initDialogs(actions) {
     });
   });
 
-  const bindSnapChk = (elId, key) => {
+  const bindSnapChk = (elId, key, mirrorId = null) => {
     const el = document.getElementById(elId);
-    el.addEventListener('change', () => {
-      state.snapConfig[key] = el.checked;
-      if (key === 'enabled') document.getElementById('cmd-snap').classList.toggle('active', el.checked);
-    });
+    const mirror = mirrorId ? document.getElementById(mirrorId) : null;
+    if (!el) return;
+    const sync = (checked) => {
+      state.snapConfig[key] = checked;
+      el.checked = checked;
+      if (mirror) mirror.checked = checked;
+      if (key === 'enabled') document.getElementById('cmd-snap').classList.toggle('active', checked);
+    };
+    el.addEventListener('change', () => sync(el.checked));
+    if (mirror) mirror.addEventListener('change', () => sync(mirror.checked));
   };
   bindSnapChk('snap-master', 'enabled');
-  bindSnapChk('snap-nodes', 'nodes');
-  bindSnapChk('snap-bbox', 'bbox');
-  bindSnapChk('snap-guides', 'guides');
-  bindSnapChk('snap-page', 'page');
-  bindSnapChk('snap-grid', 'grid');
+  bindSnapChk('snap-nodes', 'nodes', 'pop-snap-nodes');
+  bindSnapChk('snap-bbox', 'bbox', 'pop-snap-bbox');
+  bindSnapChk('snap-guides', 'guides', 'pop-snap-guides');
+  bindSnapChk('snap-page', 'page', 'pop-snap-page');
+  bindSnapChk('snap-grid', 'grid', 'pop-snap-grid');
   document.getElementById('snap-grid-step').addEventListener('change', (e) => {
     state.gridStep = Math.max(4, Number(e.target.value) || 20);
     state.redrawOverlays();
   });
+
+  // Top-Right Inkscape Snapping Popover Dropdown
+  const snapPopBtn = document.getElementById('snap-popover-btn');
+  const snapPopover = document.getElementById('snap-popover');
+  if (snapPopBtn && snapPopover) {
+    snapPopBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = snapPopover.classList.contains('hidden');
+      snapPopover.classList.toggle('hidden', !willOpen);
+      if (willOpen) {
+        const r = snapPopBtn.getBoundingClientRect();
+        snapPopover.style.left = `${Math.max(8, Math.min(window.innerWidth - 230, r.left - 140))}px`;
+        snapPopover.style.top = `${r.bottom + 4}px`;
+      }
+    });
+    snapPopover.addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', () => snapPopover.classList.add('hidden'));
+  }
 
   // 8. History & Autosave Controls
   document.getElementById('btn-autosave-now').addEventListener('click', async () => {
@@ -934,30 +1103,132 @@ export function initDialogs(actions) {
     }
   });
 
-  // 11. Bottom Color Swatch Palette Strip
+  // 11. Bottom Inkscape Color Swatch Palette Strip + 5-Palette Switcher + Drag-to-Canvas
   const palEl = document.getElementById('palette-bar');
-  const noneBtn = document.createElement('button');
-  noneBtn.className = 'swatch none-swatch';
-  noneBtn.title = 'None (Click: clear Fill · Shift+Click: clear Stroke)';
-  noneBtn.textContent = '✕';
-  noneBtn.addEventListener('click', (e) => applyStyleToSelection(e.shiftKey ? 'stroke' : 'fill', 'none', true));
-  palEl.appendChild(noneBtn);
+  const palMenuBtn = document.getElementById('btn-palette-menu');
+  const palMenu = document.getElementById('palette-menu');
 
-  for (const hex of PALETTE) {
-    const sw = document.createElement('button');
-    sw.className = 'swatch';
-    sw.style.background = hex;
-    sw.title = `${hex} (Click: Fill · Shift+Click: Stroke)`;
-    sw.addEventListener('click', (e) => {
-      const prop = e.shiftKey ? 'stroke' : 'fill';
-      if (prop === 'fill') state.defaultFill = hex;
-      else state.defaultStroke = hex;
-      applyStyleToSelection(prop, hex, true);
+  function renderPaletteBar(name = state.activePaletteName) {
+    state.activePaletteName = PALETTES[name] ? name : 'Inkscape Default';
+    const colors = PALETTES[state.activePaletteName];
+    palEl.innerHTML = '';
+
+    const noneBtn = document.createElement('button');
+    noneBtn.className = 'swatch none-swatch';
+    noneBtn.title = 'None (Click: clear Fill · Shift+Click: clear Stroke)';
+    noneBtn.textContent = '✕';
+    noneBtn.addEventListener('click', (e) => applyStyleToSelection(e.shiftKey ? 'stroke' : 'fill', 'none', true));
+    palEl.appendChild(noneBtn);
+
+    for (const hex of colors) {
+      const sw = document.createElement('button');
+      sw.className = 'swatch';
+      sw.style.background = hex;
+      sw.draggable = true;
+      sw.title = `${hex} (Click: Fill / Active Gradient Stop · Shift+Click: Stroke · Drag onto canvas)`;
+      sw.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData('text/x-inkscape-color', hex);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+      sw.addEventListener('click', (e) => {
+        const prop = e.shiftKey ? 'stroke' : 'fill';
+        // Authentic Inkscape behavior: if editing a gradient on this paint target, clicking a swatch recolors the active stop LIVE!
+        const matchesActiveGrad = isEditingGradient() && state.selectedIds.length &&
+          ((prop === 'fill' && state.fsTab !== 'stroke') || (prop === 'stroke' && state.fsTab === 'stroke'));
+        if (matchesActiveGrad) {
+          setFlatColor(hex, true);
+          return;
+        }
+        if (prop === 'fill') state.defaultFill = hex;
+        else state.defaultStroke = hex;
+        applyStyleToSelection(prop, hex, true);
+      });
+      palEl.appendChild(sw);
+    }
+  }
+  renderPaletteBar(state.activePaletteName);
+
+  if (palMenuBtn && palMenu) {
+    palMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = palMenu.classList.contains('hidden');
+      palMenu.classList.toggle('hidden', !willOpen);
+      if (willOpen) {
+        palMenu.innerHTML = '';
+        for (const pName of Object.keys(PALETTES)) {
+          const item = document.createElement('button');
+          item.textContent = (pName === state.activePaletteName ? '✓ ' : '   ') + pName;
+          item.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            palMenu.classList.add('hidden');
+            renderPaletteBar(pName);
+            state.setStatus(`Switched color palette to "${pName}".`);
+          });
+          palMenu.appendChild(item);
+        }
+        const r = palMenuBtn.getBoundingClientRect();
+        palMenu.style.left = `${Math.max(8, r.right - 190)}px`;
+        palMenu.style.top = `${Math.max(8, r.top - (Object.keys(PALETTES).length * 26 + 14))}px`;
+      }
     });
-    palEl.appendChild(sw);
+    document.addEventListener('click', () => palMenu.classList.add('hidden'));
   }
 
-  // 12. Status Bar Layer & Zoom Selectors
+  // 12. Authentic Interactive Inkscape Status Bar (Fill/Stroke chips + Right-click Swap + Inline W/O + Layer + Zoom)
+  const paintMenu = document.getElementById('paint-context-menu');
+  const openPaintMenu = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!paintMenu) return;
+    paintMenu.classList.remove('hidden');
+    paintMenu.style.left = `${Math.max(6, Math.min(window.innerWidth - 200, e.clientX))}px`;
+    paintMenu.style.top = `${Math.max(6, e.clientY - 145)}px`;
+  };
+  document.addEventListener('click', () => paintMenu?.classList.add('hidden'));
+
+  const selectFsSubtab = async (tab) => {
+    await openDialog('fill');
+    const btn = document.querySelector(`#fs-subtabs .subtab[data-fs="${tab}"]`);
+    if (btn) btn.click();
+  };
+  document.getElementById('btn-status-fill')?.addEventListener('click', () => selectFsSubtab('fill'));
+  document.getElementById('btn-status-stroke')?.addEventListener('click', () => selectFsSubtab('stroke'));
+  document.getElementById('btn-status-fill')?.addEventListener('contextmenu', openPaintMenu);
+  document.getElementById('btn-status-stroke')?.addEventListener('contextmenu', openPaintMenu);
+
+  document.getElementById('pcm-swap')?.addEventListener('click', async () => {
+    paintMenu?.classList.add('hidden');
+    if (actions['swap-fill-stroke']) await actions['swap-fill-stroke']();
+  });
+  document.getElementById('pcm-none-fill')?.addEventListener('click', () => {
+    paintMenu?.classList.add('hidden');
+    applyStyleToSelection('fill', 'none', true);
+  });
+  document.getElementById('pcm-none-stroke')?.addEventListener('click', () => {
+    paintMenu?.classList.add('hidden');
+    applyStyleToSelection('stroke', 'none', true);
+  });
+  document.getElementById('pcm-edit-grad')?.addEventListener('click', () => {
+    paintMenu?.classList.add('hidden');
+    state.setTool('gradient');
+  });
+  document.getElementById('pcm-open-fs')?.addEventListener('click', () => {
+    paintMenu?.classList.add('hidden');
+    openDialog('fill');
+  });
+
+  const statusStrokeW = document.getElementById('status-stroke-w');
+  statusStrokeW?.addEventListener('change', (e) => {
+    state.defaultStrokeW = Math.max(0, Number(e.target.value) || 0);
+    applyStyleToSelection('stroke-width', String(state.defaultStrokeW), true);
+  });
+  const statusOpacityNum = document.getElementById('status-opacity-num');
+  statusOpacityNum?.addEventListener('change', (e) => {
+    const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+    e.target.value = String(pct);
+    applyStyleToSelection('opacity', String(pct / 100), true);
+  });
+
   document.getElementById('status-layer-select').addEventListener('change', async (e) => {
     if (state.engine && e.target.value) {
       await state.engine.call('setActiveLayer', e.target.value);
@@ -980,7 +1251,7 @@ export function initDialogs(actions) {
     }
   });
 
-  state.refreshUI = () => refreshUI(actions);
+  state.refreshUI = () => refreshUI(actions, { updatePaintModeVisibility, syncActiveGradStopToWheel, setWheelDisplayOnly, pushGradLiveOrCommit });
   state.setStatus = (msg) => { document.getElementById('status-msg').textContent = msg; };
 }
 
@@ -994,6 +1265,7 @@ export async function openDialog(name) {
   if (name === 'history') renderHistoryPanel();
   if (name === 'lpe') renderLpePanel();
   if (name === 'doc') renderPageList();
+  state.redrawOverlays();
 }
 
 export async function applyStyleToSelection(prop, val, commit) {
@@ -1018,76 +1290,63 @@ function parsePaintVal(raw) {
   return raw.replace(/^(?:fill|stroke)\s*:\s*/i, '').replace(/;\s*$/, '').trim() || 'none';
 }
 
+let _gradHooks = null;
+
 function renderGradStopsUI() {
   const bar = document.getElementById('grad-preview-bar');
-  const list = document.getElementById('grad-stop-list');
-  if (!bar || !list) return;
-  const cssStops = state.gradStops.map((s) => `${s.color} ${Math.round(s.offset * 100)}%`).join(', ');
+  const track = document.getElementById('grad-pin-track');
+  if (!bar || !track) return;
+  const stops = state.gradStops || [];
+  if (stops.length < 2) return;
+  const cssStops = stops.map((s) => `${s.color} ${Math.round(s.offset * 100)}%`).join(', ');
   bar.style.background = `linear-gradient(90deg, ${cssStops})`;
-  list.innerHTML = '';
+  track.innerHTML = '';
 
-  state.gradStops.forEach((st, idx) => {
-    const row = document.createElement('div');
-    row.className = 'grad-stop-row' + (idx === state.selectedGradStop ? ' active' : '');
-    const col = document.createElement('input');
-    col.type = 'color';
-    col.value = /^#[0-9a-f]{6}$/i.test(st.color) ? st.color : '#38bdf8';
-    col.addEventListener('change', async () => {
-      st.color = col.value;
-      if (state.activeGradient && state.activeGradient.stops[idx]) state.activeGradient.stops[idx].color = col.value;
-      renderGradStopsUI();
-      if (state.selectedIds.length && state.activeGradient) {
-        const g = state.activeGradient;
-        const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
-        if (g.type === 'radial') await state.engine.call('setRadialGradientStops', state.selectedIds[0], prop, g.cx, g.cy, g.r, JSON.stringify(state.gradStops), true);
-        else await state.engine.call('setLinearGradientStops', state.selectedIds[0], prop, g.x1, g.y1, g.x2, g.y2, JSON.stringify(state.gradStops), true);
-        state.recordHistory('Edit gradient stop');
-        await state.refreshUI();
-        state.render();
-      }
-    });
-    const off = document.createElement('input');
-    off.type = 'range';
-    off.min = '0'; off.max = '100';
-    off.value = String(Math.round(st.offset * 100));
-    const pct = document.createElement('span');
-    pct.textContent = `${Math.round(st.offset * 100)}%`;
-    off.addEventListener('input', () => {
-      st.offset = Number(off.value) / 100;
-      pct.textContent = `${off.value}%`;
-      const s = state.gradStops.map((x) => `${x.color} ${Math.round(x.offset * 100)}%`).join(', ');
-      bar.style.background = `linear-gradient(90deg, ${s})`;
-    });
-    off.addEventListener('change', async () => {
-      state.gradStops.sort((a, b) => a.offset - b.offset);
-      renderGradStopsUI();
-      if (state.selectedIds.length && state.activeGradient) {
-        const g = state.activeGradient;
-        const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
-        if (g.type === 'radial') await state.engine.call('setRadialGradientStops', state.selectedIds[0], prop, g.cx, g.cy, g.r, JSON.stringify(state.gradStops), true);
-        else await state.engine.call('setLinearGradientStops', state.selectedIds[0], prop, g.x1, g.y1, g.x2, g.y2, JSON.stringify(state.gradStops), true);
-        state.recordHistory('Move gradient stop');
-        await state.refreshUI();
-        state.render();
-      }
-    });
-    row.append(col, off, pct);
-    if (state.gradStops.length > 2) {
-      const del = document.createElement('button');
-      del.textContent = '✕';
-      del.title = 'Remove stop';
-      del.addEventListener('click', () => {
-        state.gradStops.splice(idx, 1);
-        renderGradStopsUI();
-      });
-      row.appendChild(del);
-    }
-    row.addEventListener('click', () => {
+  stops.forEach((st, idx) => {
+    const pin = document.createElement('button');
+    pin.className = 'grad-pin' + (idx === state.selectedGradStop ? ' active' : '');
+    pin.style.left = `${Math.max(0, Math.min(100, st.offset * 100))}%`;
+    pin.style.background = st.color || '#38bdf8';
+    pin.title = `Stop ${idx + 1} (${Math.round(st.offset * 100)}%, ${st.color}) — Click to select, drag to slide offset`;
+
+    pin.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pin.setPointerCapture(e.pointerId);
       state.selectedGradStop = idx;
-      renderGradStopsUI();
+      if (_gradHooks?.syncActiveGradStopToWheel) _gradHooks.syncActiveGradStopToWheel();
       state.redrawOverlays();
+
+      const trackRect = track.getBoundingClientRect();
+      let moved = false;
+      const draggedObj = st;
+
+      const onMove = (ev) => {
+        const t = Math.max(0, Math.min(1, (ev.clientX - trackRect.left) / Math.max(1, trackRect.width)));
+        draggedObj.offset = Number(t.toFixed(3));
+        moved = true;
+        pin.style.left = `${t * 100}%`;
+        const offEl = document.getElementById('grad-stop-offset');
+        if (offEl) offEl.value = String(Math.round(t * 100));
+        const sortedCss = [...state.gradStops].sort((a, b) => a.offset - b.offset)
+          .map((x) => `${x.color} ${Math.round(x.offset * 100)}%`).join(', ');
+        bar.style.background = `linear-gradient(90deg, ${sortedCss})`;
+        if (_gradHooks?.pushGradLiveOrCommit) _gradHooks.pushGradLiveOrCommit(false);
+      };
+      const onUp = async () => {
+        pin.removeEventListener('pointermove', onMove);
+        pin.removeEventListener('pointerup', onUp);
+        if (moved) {
+          state.gradStops.sort((a, b) => a.offset - b.offset);
+          state.selectedGradStop = state.gradStops.indexOf(draggedObj);
+          if (_gradHooks?.syncActiveGradStopToWheel) _gradHooks.syncActiveGradStopToWheel();
+          if (_gradHooks?.pushGradLiveOrCommit) await _gradHooks.pushGradLiveOrCommit(true, 'Slide gradient stop');
+        }
+      };
+      pin.addEventListener('pointermove', onMove);
+      pin.addEventListener('pointerup', onUp);
     });
-    list.appendChild(row);
+    track.appendChild(pin);
   });
 }
 
@@ -1273,42 +1532,64 @@ function renderPageList() {
   }
 }
 
-function syncFillStrokeControls() {
+function syncFillStrokeControls(hooks) {
   const primary = state.objects.find((o) => o.id === state.selectedIds[0]);
   const fillVal = primary ? parsePaintVal(primary.fill) : state.defaultFill;
   const strokeVal = primary ? parsePaintVal(primary.stroke) : state.defaultStroke;
   const targetVal = state.fsTab === 'stroke' ? strokeVal : fillVal;
 
-  if (/^#[0-9a-f]{6}$/i.test(targetVal)) {
-    document.getElementById('fs-color-native').value = targetVal;
-    document.getElementById('fs-color-hex').value = targetVal;
-    const { h, s, l } = hexToHsl(targetVal);
-    document.getElementById('fs-h').value = h;
-    document.getElementById('fs-s').value = s;
-    document.getElementById('fs-l').value = l;
-    document.getElementById('fs-h-val').textContent = `${h}°`;
-    document.getElementById('fs-s-val').textContent = `${s}%`;
-    document.getElementById('fs-l-val').textContent = `${l}%`;
-    if (hsvWheelApi) hsvWheelApi.setHex(targetVal);
+  // Authentic Inkscape auto-detection of selected object's paint mode!
+  if (primary && state.fsTab !== 'style') {
+    if (state.activeGradient && (state.activeGradient.type === 'linear' || state.activeGradient.type === 'radial')) {
+      state.paintMode = state.activeGradient.type;
+    } else if (targetVal === 'none' || !targetVal) {
+      state.paintMode = 'none';
+    } else if (targetVal.startsWith('url(')) {
+      state.paintMode = 'pattern';
+    } else {
+      state.paintMode = 'flat';
+    }
+    if (hooks?.updatePaintModeVisibility) hooks.updatePaintModeVisibility(state.paintMode);
   }
 
   if (state.activeGradient && Array.isArray(state.activeGradient.stops) && state.activeGradient.stops.length >= 2) {
     state.gradStops = state.activeGradient.stops.map((s) => ({ offset: s.offset, color: s.color }));
+    state.selectedGradStop = Math.max(0, Math.min(state.gradStops.length - 1, state.selectedGradStop));
+    if (state.activeGradient.type === 'linear') {
+      const deg = Math.round(((Math.atan2(state.activeGradient.y2 - state.activeGradient.y1, state.activeGradient.x2 - state.activeGradient.x1) * 180) / Math.PI + 360) % 360);
+      const ga = document.getElementById('fs-grad-angle');
+      const gv = document.getElementById('fs-grad-angle-val');
+      if (ga) ga.value = String(deg);
+      if (gv) gv.textContent = `${deg}°`;
+    }
+    if (hooks?.syncActiveGradStopToWheel) hooks.syncActiveGradStopToWheel();
+    else renderGradStopsUI();
+  } else {
+    if (/^#[0-9a-f]{6}$/i.test(targetVal) && hooks?.setWheelDisplayOnly) {
+      hooks.setWheelDisplayOnly(targetVal);
+    }
+    renderGradStopsUI();
   }
-  renderGradStopsUI();
 
   if (primary) {
-    document.getElementById('fs-stroke-w').value = Number(primary.strokeWidth || 0).toFixed(1);
+    const swStr = Number(primary.strokeWidth || 0).toFixed(1);
+    document.getElementById('fs-stroke-w').value = swStr;
+    const statusSw = document.getElementById('status-stroke-w');
+    if (statusSw) statusSw.value = swStr;
     const opPct = Math.round((primary.opacity ?? 1) * 100);
     document.getElementById('fs-opacity').value = opPct;
     document.getElementById('fs-opacity-val').textContent = `${opPct}%`;
-    document.getElementById('status-opacity').textContent = `O: ${opPct}%`;
+    const statusOp = document.getElementById('status-opacity-num');
+    if (statusOp) statusOp.value = String(opPct);
   }
 
   const chipFill = document.getElementById('chip-fill');
   const chipStroke = document.getElementById('chip-stroke');
-  chipFill.style.background = fillVal.startsWith('#') ? fillVal : (fillVal.startsWith('url(') ? 'linear-gradient(90deg,#38bdf8,#ec4899)' : 'transparent');
-  chipStroke.style.background = strokeVal.startsWith('#') ? strokeVal : 'transparent';
+  const gradCss = (state.activeGradient && state.activeGradient.stops?.length >= 2)
+    ? `linear-gradient(90deg, ${state.activeGradient.stops.map((s) => `${s.color} ${Math.round(s.offset * 100)}%`).join(', ')})`
+    : 'linear-gradient(90deg,#38bdf8,#ec4899)';
+  chipFill.style.background = fillVal.startsWith('#') ? fillVal : (fillVal.startsWith('url(') ? gradCss : 'transparent');
+  chipStroke.style.background = strokeVal.startsWith('#') ? strokeVal : (strokeVal.startsWith('url(') ? gradCss : 'transparent');
 }
 
 export function renderToolControls(actions) {
@@ -1357,21 +1638,57 @@ export function renderToolControls(actions) {
   };
 
   if (state.tool === 'select') {
-    addBadge(state.selectMode === 'rotate' ? 'Select (Rotate)' : 'Select (Scale)');
+    addBadge(state.selectMode === 'rotate' ? 'Select (Rotate / Skew)' : 'Select (Scale)');
     const primaryId = state.selectedIds[0];
     const b = (primaryId && state.bboxes[primaryId]) ? state.bboxes[primaryId] : { x: 0, y: 0, width: 0, height: 0 };
-    const applyGeom = async () => {
+    const uStep = state.displayUnit === 'px' ? 1 : 0.1;
+    const applyGeom = async (changedAxis) => {
       if (!primaryId || !state.engine) return;
-      await state.engine.call('setObjectBBox', primaryId, Number(inX.value), Number(inY.value), Number(inW.value), Number(inH.value));
+      let wPx = Math.max(1, unitToPx(Number(inW.value)));
+      let hPx = Math.max(1, unitToPx(Number(inH.value)));
+      if (state.lockAspect && b.width > 0 && b.height > 0) {
+        if (changedAxis === 'w') {
+          hPx = Math.max(1, wPx * (b.height / b.width));
+          inH.value = pxToUnit(hPx).toFixed(uStep < 1 ? 1 : 0);
+        } else if (changedAxis === 'h') {
+          wPx = Math.max(1, hPx * (b.width / b.height));
+          inW.value = pxToUnit(wPx).toFixed(uStep < 1 ? 1 : 0);
+        }
+      }
+      await state.engine.call('setObjectBBox', primaryId, unitToPx(Number(inX.value)), unitToPx(Number(inY.value)), wPx, hPx);
       state.recordHistory('Set geometry');
       await state.refreshUI();
       state.render();
     };
-    const inX = addNum('X:', b.x, 1, applyGeom);
-    const inY = addNum('Y:', b.y, 1, applyGeom);
-    const inW = addNum('W:', b.width, 1, applyGeom, 1);
-    const inH = addNum('H:', b.height, 1, applyGeom, 1);
+    const inX = addNum('X:', pxToUnit(b.x), uStep, () => applyGeom('x'));
+    const inY = addNum('Y:', pxToUnit(b.y), uStep, () => applyGeom('y'));
+    const inW = addNum('W:', pxToUnit(b.width), uStep, () => applyGeom('w'), 0.1);
+    const lockBtn = addBtn(state.lockAspect ? '🔒' : '🔓', () => {
+      state.lockAspect = !state.lockAspect;
+      renderToolControls(actions);
+    }, state.lockAspect);
+    lockBtn.title = 'Lock Width / Height aspect ratio';
+    const inH = addNum('H:', pxToUnit(b.height), uStep, () => applyGeom('h'), 0.1);
     if (!primaryId) { inX.disabled = inY.disabled = inW.disabled = inH.disabled = true; }
+
+    // Authentic Inkscape Unit Switcher (px / mm / cm / in / pt)
+    const unitSel = document.createElement('select');
+    unitSel.id = 'tc-unit-select';
+    unitSel.title = 'Display Units';
+    for (const u of ['px', 'mm', 'cm', 'in', 'pt']) {
+      const opt = document.createElement('option');
+      opt.value = u; opt.textContent = u;
+      if (u === state.displayUnit) opt.selected = true;
+      unitSel.appendChild(opt);
+    }
+    unitSel.addEventListener('change', () => {
+      state.displayUnit = unitSel.value;
+      const rc = document.getElementById('ruler-corner');
+      if (rc) rc.textContent = state.displayUnit;
+      renderToolControls(actions);
+    });
+    bar.appendChild(unitSel);
+
     addSep();
     addBtn(state.selectMode === 'scale' ? 'Scale ⇄ Rotate' : 'Rotate ⇄ Scale', () => {
       state.selectMode = state.selectMode === 'scale' ? 'rotate' : 'scale';
@@ -1468,11 +1785,23 @@ export function renderToolControls(actions) {
     addSep();
     addHint('Drag handles/stops · Double-click line to insert stop');
   } else if (state.tool === 'rect') {
-    addBadge('Rectangle Tool');
-    addNum('Corner Rx:', state.rectRx, 1, (v) => { state.rectRx = Math.max(0, v); }, 0, 200);
+    addBadge('Rectangle Tool (R)');
+    const sp = state.activeShapeParams?.kind === 'rect' ? state.activeShapeParams : null;
+    const rxVal = sp ? sp.rx : state.rectRx;
+    addNum('Corner Rx:', rxVal, 1, async (v) => {
+      state.rectRx = Math.max(0, v);
+      if (sp && state.selectedIds[0] && state.engine) {
+        const clamped = Math.min(state.rectRx, Math.min(sp.width, sp.height) / 2);
+        await state.engine.call('setRectParams', state.selectedIds[0], sp.x, sp.y, sp.width, sp.height, clamped, true);
+        state.recordHistory(`Set Corner Rx=${Math.round(clamped)}`);
+        await state.refreshUI();
+        state.render();
+      }
+    }, 0, 200);
+    addHint('Drag circular ○ handle on top-right corner to round corners live');
   } else if (state.tool === 'ellipse') {
-    addBadge('Ellipse Tool');
-    addHint('Drag on canvas to draw ellipse (hold Shift for circle)');
+    addBadge('Ellipse Tool (E)');
+    addHint('Drag on canvas to draw ellipse · Drag □ handles to resize Rx/Ry live');
   } else if (state.tool === 'star') {
     addBadge('Star / Polygon');
     addNum('Corners:', state.starPoints, 1, (v) => { state.starPoints = Math.max(3, Math.min(32, Math.round(v))); }, 3, 32);
@@ -1577,7 +1906,8 @@ export function renderToolControls(actions) {
   }
 }
 
-export async function refreshUI(actions) {
+export async function refreshUI(actions, hooks = _gradHooks) {
+  if (hooks) _gradHooks = hooks;
   if (!state.engine || !state.engine.ready) return;
   const snap = await state.engine.snapshot({
     selectedIds: state.selectedIds,
@@ -1608,6 +1938,7 @@ export async function refreshUI(actions) {
   state.activeLpes = snap.activeLpes || [];
   state.activeStyle = snap.activeStyle || '';
   state.activeGradient = snap.activeGradient || null;
+  state.activeShapeParams = snap.activeShapeParams || null;
   if (snap.nodeSubpaths) state.nodeSubpaths = snap.nodeSubpaths;
 
   document.getElementById('doc-w').value = Math.round(state.docWidth);
@@ -1741,11 +2072,34 @@ export async function refreshUI(actions) {
     tree.appendChild(row);
   }
 
-  syncFillStrokeControls();
+  syncFillStrokeControls(_gradHooks);
   renderToolControls(actions);
   renderLpePanel();
   renderPageList();
   renderHistoryPanel();
+
+  // Authentic Inkscape Contextual Status Bar Description
+  if (state.selectedIds.length === 1 && primaryObj) {
+    const layerObj = state.objects.find((o) => o.id === state.activeLayer);
+    const layerName = layerObj ? (layerObj.label || layerObj.id) : 'Layer 1';
+    const niceTag = primaryObj.tag.replace(/^svg:/, '');
+    const kindLabel = niceTag === 'rect' ? 'Rectangle' : (niceTag === 'circle' ? 'Circle' : (niceTag === 'ellipse' ? 'Ellipse' : (niceTag === 'path' ? 'Path' : (niceTag === 'text' ? 'Text' : (niceTag === 'g' ? 'Group' : niceTag)))));
+    let extra = '';
+    if (state.tool === 'node' && state.nodeSubpaths.length) {
+      const nodeCount = state.nodeSubpaths.reduce((acc, s) => acc + s.nodes.length, 0);
+      extra = ` (${nodeCount} nodes)`;
+    } else if (state.activeShapeParams?.kind === 'rect' && state.activeShapeParams.rx > 0) {
+      extra = ` (rx=${Math.round(state.activeShapeParams.rx)}px)`;
+    } else if (state.activeGradient) {
+      extra = ` (${state.activeGradient.type} gradient, ${state.activeGradient.stops.length} stops — drag handles directly on canvas!)`;
+    }
+    const tip = state.tool === 'select'
+      ? (state.selectMode === 'scale' ? ' Click again for rotation/skew handles.' : ' Drag (+) crosshair to move rotation center; Shift+Click to reset.')
+      : '';
+    document.getElementById('status-msg').textContent = `${kindLabel} #${primaryObj.id}${extra} in layer ${layerName}.${tip}`;
+  } else if (state.selectedIds.length > 1) {
+    document.getElementById('status-msg').textContent = `${state.selectedIds.length} objects selected. Shift+Click to add/remove; Ctrl+G to group; Ctrl++ for Union.`;
+  }
 
   if (state.activeDialog === 'xml' && snap.xml !== null) {
     document.getElementById('xml-editor').value = snap.xml;

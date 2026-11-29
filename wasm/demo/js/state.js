@@ -86,19 +86,67 @@ export const SAMPLES = {
 </svg>`
 };
 
-export const PALETTE = [
-  '#000000', '#1a1a1a', '#333333', '#4d4d4d', '#666666', '#808080', '#999999', '#b3b3b3', '#cccccc', '#e6e6e6', '#ffffff',
-  '#7f1d1d', '#b91c1c', '#dc2626', '#ef4444', '#f87171', '#fca5a5',
-  '#7c2d12', '#c2410c', '#ea580c', '#f97316', '#fb923c', '#fdba74',
-  '#713f12', '#a16207', '#ca8a04', '#eab308', '#facc15', '#fef08a',
-  '#14532d', '#15803d', '#16a34a', '#22c55e', '#4ade80', '#86efac',
-  '#134e4a', '#0f766e', '#0d9488', '#14b8a6', '#2dd4bf', '#5eead4',
-  '#0c4a6e', '#0369a1', '#0284c7', '#0ea5e9', '#38bdf8', '#7dd3fc',
-  '#1e3a8a', '#1d4ed8', '#2563eb', '#3b82f6', '#60a5fa', '#93c5fd',
-  '#312e81', '#4338ca', '#4f46e5', '#6366f1', '#818cf8', '#a5b4fc',
-  '#581c87', '#7e22ce', '#9333ea', '#a855f7', '#c084fc', '#d8b4fe',
-  '#831843', '#be185d', '#db2777', '#ec4899', '#f472b6', '#f9a8d4'
-];
+export const PALETTES = {
+  'Inkscape Default': [
+    '#000000', '#1a1a1a', '#333333', '#4d4d4d', '#666666', '#808080', '#999999', '#b3b3b3', '#cccccc', '#e6e6e6', '#ffffff',
+    '#7f1d1d', '#b91c1c', '#dc2626', '#ef4444', '#f87171', '#fca5a5',
+    '#7c2d12', '#c2410c', '#ea580c', '#f97316', '#fb923c', '#fdba74',
+    '#713f12', '#a16207', '#ca8a04', '#eab308', '#facc15', '#fef08a',
+    '#14532d', '#15803d', '#16a34a', '#22c55e', '#4ade80', '#86efac',
+    '#134e4a', '#0f766e', '#0d9488', '#14b8a6', '#2dd4bf', '#5eead4',
+    '#0c4a6e', '#0369a1', '#0284c7', '#0ea5e9', '#38bdf8', '#7dd3fc',
+    '#1e3a8a', '#1d4ed8', '#2563eb', '#3b82f6', '#60a5fa', '#93c5fd',
+    '#312e81', '#4338ca', '#4f46e5', '#6366f1', '#818cf8', '#a5b4fc',
+    '#581c87', '#7e22ce', '#9333ea', '#a855f7', '#c084fc', '#d8b4fe',
+    '#831843', '#be185d', '#db2777', '#ec4899', '#f472b6', '#f9a8d4',
+  ],
+  'Tango Icons': [
+    '#2e3436', '#555753', '#888a85', '#babdb6', '#d3d7cf', '#eeeeec', '#ffffff',
+    '#fce94f', '#edd400', '#c4a000', '#fcaf3e', '#f57900', '#ce5c00',
+    '#e9b96e', '#c17d11', '#8f5902', '#8ae234', '#73d216', '#4e9a06',
+    '#729fcf', '#3465a4', '#204a87', '#ad7fa8', '#75507b', '#5c3566',
+    '#ef2929', '#cc0000', '#a40000',
+  ],
+  'Material Design': [
+    '#000000', '#212121', '#616161', '#9e9e9e', '#e0e0e0', '#ffffff',
+    '#f44336', '#e91e63', '#9c27b0', '#673ab7', '#3f51b5', '#2196f3',
+    '#03a9f4', '#00bcd4', '#009688', '#4caf50', '#8bc34a', '#cddc39',
+    '#ffeb3b', '#ffc107', '#ff9800', '#ff5722', '#795548', '#607d8b',
+  ],
+  'GNOME / Adwaita': [
+    '#000000', '#241f31', '#3d3846', '#5e5c64', '#77767b', '#9a9996', '#c0bfbc', '#deddda', '#f6f5f4', '#ffffff',
+    '#99c1f1', '#62a0ea', '#3584e4', '#1c71d8', '#1a5fb4',
+    '#8ff0a4', '#57e389', '#33d17a', '#2ec27e', '#26a269',
+    '#f9f06b', '#f8e45c', '#f6d32d', '#f5c211', '#e5a50a',
+    '#ffbe6f', '#ffa348', '#ff7800', '#e66100', '#c64600',
+    '#f66151', '#ed333b', '#e01b24', '#c01c28', '#a51d2d',
+    '#dc8add', '#c061cb', '#9141ac', '#813d9c', '#613583',
+  ],
+  'Pastels & Earth': [
+    '#1f2937', '#4b5563', '#9ca3af', '#f3f4f6', '#ffffff',
+    '#fecaca', '#fed7aa', '#fef08a', '#bbf7d0', '#a5f3fc', '#bfdbfe', '#ddd6fe', '#fbcfe8',
+    '#d6ccc2', '#e3d5ca', '#f5ebe0', '#d5bdaf', '#b08968', '#7f5539', '#582f0e',
+    '#606c38', '#283618', '#dda15e', '#bc6c25',
+  ],
+};
+
+export const PALETTE = PALETTES['Inkscape Default'];
+
+export const UNIT_FACTORS = {
+  px: 1,
+  mm: 25.4 / 96,
+  cm: 2.54 / 96,
+  in: 1 / 96,
+  pt: 72 / 96,
+};
+
+export function pxToUnit(px, unit = state.displayUnit) {
+  return px * (UNIT_FACTORS[unit] || 1);
+}
+
+export function unitToPx(val, unit = state.displayUnit) {
+  return val / (UNIT_FACTORS[unit] || 1);
+}
 
 export const GOOGLE_FONT_PRESETS = [
   { name: 'Roboto', file: 'Roboto-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf' },
@@ -148,8 +196,15 @@ export const state = {
   fonts: ['Noto Sans', 'Noto Serif', 'Adwaita Mono'],
   activeLpes: [],
   activeStyle: '',
+  activeShapeParams: null, // { kind:'rect'|'circle'|'ellipse', ... }
   activeGradient: null,
   selectedGradStop: 0,
+  rotationPivot: null,     // { x, y } custom doc-space rotation center crosshair
+  lockAspect: false,
+  displayUnit: 'px',
+  activePaletteName: 'Inkscape Default',
+  hoverHandle: null,
+  hoverNodeKey: null,
 
   // Pro Tools State (Shape Builder, Paint Bucket, Connector, Flowed Text, Collab)
   shapeBuilderSourceIds: [],

@@ -285,9 +285,12 @@
     <button class="icon-btn toggle-btn" id="cmd-grid" data-act="toggle-grid" title="Toggle Page Grid (#)">
       <svg viewBox="0 0 16 16"><path d="M2 5.5h12M2 10.5h12M5.5 2v12M10.5 2v12" stroke="currentColor" stroke-width="1.1"/></svg>
     </button>
-    <button class="icon-btn toggle-btn active" id="cmd-snap" data-act="toggle-snap" title="Smart Snapping (%)">
-      <svg viewBox="0 0 16 16"><path d="M4.5 3v5a3.5 3.5 0 0 0 7 0V3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.5 3h2.5M10 3h2.5" stroke="currentColor" stroke-width="1.6"/></svg>
-    </button>
+    <div class="snap-split-wrap">
+      <button class="icon-btn toggle-btn active" id="cmd-snap" data-act="toggle-snap" title="Enable Snapping (%)">
+        <svg viewBox="0 0 16 16"><path d="M4.5 3v5a3.5 3.5 0 0 0 7 0V3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.5 3h2.5M10 3h2.5" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+      <button class="snap-caret-btn" id="snap-popover-btn" title="Snapping Options">▾</button>
+    </div>
     <button class="icon-btn toggle-btn active" id="cmd-rulers" data-act="toggle-rulers" title="Show Rulers &amp; Guides (Ctrl+R)">
       <svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M8 2v2M11 2v3M2 5h3M2 8h2M2 11h3" stroke="currentColor" stroke-width="1.1"/></svg>
     </button>
@@ -307,6 +310,7 @@
 
     <div class="bar-spacer"></div>
 
+    <button class="text-btn" id="btn-cmd-palette" title="Inkscape Command Palette (?)">? Search</button>
     <button class="text-btn" data-act="open-python" title="Python Extensions (Pyodide)">Py</button>
     <button class="text-btn" data-act="open-collab" id="cmd-collab" title="Live Multiplayer Collab">Collab</button>
   </div>
@@ -450,7 +454,30 @@
             <button class="pm-btn" data-pm="pattern">▦ Pat</button>
           </div>
 
-          <!-- Flat Color Picker (Interactive HSV Wheel + Hex + HSL Sliders) -->
+          <!-- Direct Interactive Gradient Ramp (Inkscape-style: drag pins + edit active stop color directly in wheel below!) -->
+          <div id="fs-grad-controls" class="section-box hidden">
+            <div class="grad-ramp-wrap">
+              <div id="grad-preview-bar" class="grad-preview-bar" title="Double-click to insert stop · Drag pins to slide offset"></div>
+              <div id="grad-pin-track" class="grad-pin-track"></div>
+            </div>
+            <div class="row" style="gap:4px;">
+              <label style="min-width:36px;">Stop</label>
+              <input type="number" id="grad-stop-offset" min="0" max="100" step="1" value="0" style="width:52px;" />
+              <span class="unit-lbl">%</span>
+              <button id="btn-grad-add-stop" title="Insert stop">+</button>
+              <button id="btn-grad-del-stop" title="Delete selected stop">−</button>
+              <button id="btn-grad-reverse" title="Reverse gradient direction">⇄</button>
+              <button id="btn-grad-edit-canvas" title="Edit handles on canvas (G)" style="margin-left:auto;">Canvas (G)</button>
+            </div>
+            <div class="slider-row" id="fs-grad-angle-row">
+              <label>Angle</label>
+              <input type="range" id="fs-grad-angle" min="0" max="360" value="45" />
+              <span id="fs-grad-angle-val">45°</span>
+            </div>
+            <p class="hint" id="grad-stop-hint">Editing Stop 1 — drag wheel or click palette swatch to recolor live.</p>
+          </div>
+
+          <!-- Interactive HSV Wheel + Hex + HSL (Stays visible for BOTH Flat Color AND Active Gradient Stop!) -->
           <div id="fs-flat-controls" class="section-box">
             <div class="wheel-wrap">
               <canvas id="hsv-wheel" width="136" height="136"></canvas>
@@ -464,22 +491,6 @@
                 <div class="slider-row"><label>L</label><input type="range" id="fs-l" min="0" max="100" value="55" /><span id="fs-l-val">55%</span></div>
               </div>
             </div>
-          </div>
-
-          <!-- Multi-Stop Gradient Editor -->
-          <div id="fs-grad-controls" class="section-box hidden">
-            <div id="grad-preview-bar" class="grad-preview-bar"></div>
-            <div id="grad-stop-list" class="grad-stop-list"></div>
-            <div class="btn-grid-2">
-              <button id="btn-grad-add-stop">+ Add Stop</button>
-              <button id="btn-grad-edit-canvas">Edit Handles (G)</button>
-            </div>
-            <div class="slider-row" id="fs-grad-angle-row">
-              <label>Angle</label>
-              <input type="range" id="fs-grad-angle" min="0" max="360" value="45" />
-              <span id="fs-grad-angle-val">45°</span>
-            </div>
-            <button id="btn-apply-grad" class="primary full-btn">Apply Multi-Stop Gradient</button>
           </div>
 
           <!-- SVG Pattern Fill Editor -->
@@ -901,15 +912,55 @@
     <button data-act="delete" class="danger-item">Delete <kbd>Del</kbd></button>
   </div>
 
-  <!-- 5. Bottom Color Swatch Palette Strip -->
-  <div class="palette-bar" id="palette-bar" title="Click: Set Fill · Shift+Click: Set Stroke"></div>
+  <!-- Inkscape Snapping Popover (Top-Right Bar Dropdown) -->
+  <div class="snap-popover hidden" id="snap-popover">
+    <div class="snap-pop-hdr">Snapping Options</div>
+    <label class="chk-lbl"><input type="checkbox" id="pop-snap-nodes" checked /> Cusp Nodes &amp; Midpoints</label>
+    <label class="chk-lbl"><input type="checkbox" id="pop-snap-bbox" checked /> Bounding Box Corners &amp; Centers</label>
+    <label class="chk-lbl"><input type="checkbox" id="pop-snap-guides" checked /> Canvas Guides</label>
+    <label class="chk-lbl"><input type="checkbox" id="pop-snap-page" checked /> Page Borders &amp; Center</label>
+    <label class="chk-lbl"><input type="checkbox" id="pop-snap-grid" /> Page Grid</label>
+  </div>
 
-  <!-- 6. Bottom Status Bar -->
+  <!-- Inkscape Command Palette (? Key Quick Action Search) -->
+  <div class="cmd-palette-backdrop hidden" id="cmd-palette-backdrop">
+    <div class="cmd-palette">
+      <input type="text" id="cmd-palette-input" placeholder="Search Inkscape commands, tools, effects… (Enter to run, Esc to close)" />
+      <div class="cmd-palette-list" id="cmd-palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Status Bar Paint Quick Menu (Right-click Fill / Stroke in Status Bar) -->
+  <div class="context-menu hidden" id="paint-context-menu">
+    <button id="pcm-swap">Swap Fill &amp; Stroke</button>
+    <button id="pcm-none-fill">Remove Fill</button>
+    <button id="pcm-none-stroke">Remove Stroke</button>
+    <div class="menu-sep"></div>
+    <button id="pcm-edit-grad">Edit Gradient on Canvas (G)</button>
+    <button id="pcm-open-fs">Open Fill &amp; Stroke…</button>
+  </div>
+
+  <!-- Palette Switcher Menu -->
+  <div class="context-menu hidden" id="palette-menu"></div>
+
+  <!-- 5. Bottom Inkscape Color Swatch Palette Strip + Switcher -->
+  <div class="palette-wrap">
+    <div class="palette-bar" id="palette-bar" title="Click: Set Fill / Active Stop · Shift+Click: Set Stroke · Drag onto canvas shape!"></div>
+    <button class="palette-menu-btn" id="btn-palette-menu" title="Switch Inkscape Color Palette">◀</button>
+  </div>
+
+  <!-- 6. Authentic Inkscape Bottom Status Bar -->
   <footer class="statusbar">
     <div class="status-paint" id="status-paint">
-      <span>Fill</span><span class="paint-chip" id="chip-fill"></span>
-      <span>Stroke</span><span class="paint-chip" id="chip-stroke"></span>
-      <span id="status-opacity">O: 100%</span>
+      <button class="status-paint-btn" id="btn-status-fill" title="Click: Fill tab · Right-click: Swap/Remove">
+        <span>Fill</span><span class="paint-chip" id="chip-fill"></span>
+      </button>
+      <button class="status-paint-btn" id="btn-status-stroke" title="Click: Stroke tab · Right-click: Swap/Remove">
+        <span>Stroke</span><span class="paint-chip" id="chip-stroke"></span>
+      </button>
+      <input type="number" id="status-stroke-w" class="status-mini-num" min="0" max="100" step="0.5" value="2" title="Stroke Width (px)" />
+      <span class="status-op-lbl">O:</span>
+      <input type="number" id="status-opacity-num" class="status-mini-num" min="0" max="100" step="5" value="100" title="Opacity (%)" />
     </div>
     <div class="bar-sep"></div>
     <div class="status-layer">

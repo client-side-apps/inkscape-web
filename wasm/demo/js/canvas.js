@@ -213,16 +213,116 @@ export function initCanvas(actions) {
 
   function getScaleHandles(b) {
     const sx = d2sX(b.x), sy = d2sY(b.y), sw = b.width * state.zoom, sh = b.height * state.zoom;
+    const pad = 10;
     return [
-      { id: 'nw', x: sx,          y: sy,          ax: b.x + b.width, ay: b.y + b.height },
-      { id: 'n',  x: sx + sw / 2, y: sy,          ax: b.x + b.width / 2, ay: b.y + b.height },
-      { id: 'ne', x: sx + sw,     y: sy,          ax: b.x,           ay: b.y + b.height },
-      { id: 'e',  x: sx + sw,     y: sy + sh / 2, ax: b.x,           ay: b.y + b.height / 2 },
-      { id: 'se', x: sx + sw,     y: sy + sh,     ax: b.x,           ay: b.y },
-      { id: 's',  x: sx + sw / 2, y: sy + sh,     ax: b.x + b.width / 2, ay: b.y },
-      { id: 'sw', x: sx,          y: sy + sh,     ax: b.x + b.width, ay: b.y },
-      { id: 'w',  x: sx,          y: sy + sh / 2, ax: b.x + b.width, ay: b.y + b.height / 2 },
+      { id: 'nw', x: sx - pad,       y: sy - pad,       ang: Math.PI / 4,      ax: b.x + b.width, ay: b.y + b.height },
+      { id: 'n',  x: sx + sw / 2,    y: sy - pad,       ang: Math.PI / 2,      ax: b.x + b.width / 2, ay: b.y + b.height },
+      { id: 'ne', x: sx + sw + pad,  y: sy - pad,       ang: -Math.PI / 4,     ax: b.x,           ay: b.y + b.height },
+      { id: 'e',  x: sx + sw + pad,  y: sy + sh / 2,    ang: 0,                ax: b.x,           ay: b.y + b.height / 2 },
+      { id: 'se', x: sx + sw + pad,  y: sy + sh + pad,  ang: Math.PI / 4,      ax: b.x,           ay: b.y },
+      { id: 's',  x: sx + sw / 2,    y: sy + sh + pad,  ang: Math.PI / 2,      ax: b.x + b.width / 2, ay: b.y },
+      { id: 'sw', x: sx - pad,       y: sy + sh + pad,  ang: -Math.PI / 4,     ax: b.x + b.width, ay: b.y },
+      { id: 'w',  x: sx - pad,       y: sy + sh / 2,    ang: 0,                ax: b.x + b.width, ay: b.y + b.height / 2 },
     ];
+  }
+
+  function getRotateSkewHandles(b) {
+    const sx = d2sX(b.x), sy = d2sY(b.y), sw = b.width * state.zoom, sh = b.height * state.zoom;
+    const pad = 11;
+    return {
+      rot: [
+        { id: 'rot-nw', x: sx - pad,      y: sy - pad,      quad: 0 },
+        { id: 'rot-ne', x: sx + sw + pad, y: sy - pad,      quad: 1 },
+        { id: 'rot-se', x: sx + sw + pad, y: sy + sh + pad, quad: 2 },
+        { id: 'rot-sw', x: sx - pad,      y: sy + sh + pad, quad: 3 },
+      ],
+      skew: [
+        { id: 'skew-n', x: sx + sw / 2,   y: sy - pad,      axis: 'x', sign: -1, anchorX: b.x + b.width / 2, anchorY: b.y + b.height },
+        { id: 'skew-s', x: sx + sw / 2,   y: sy + sh + pad, axis: 'x', sign: 1,  anchorX: b.x + b.width / 2, anchorY: b.y },
+        { id: 'skew-w', x: sx - pad,      y: sy + sh / 2,   axis: 'y', sign: -1, anchorX: b.x + b.width,     anchorY: b.y + b.height / 2 },
+        { id: 'skew-e', x: sx + sw + pad, y: sy + sh / 2,   axis: 'y', sign: 1,  anchorX: b.x,               anchorY: b.y + b.height / 2 },
+      ],
+    };
+  }
+
+  function drawInkscapeDoubleArrow(x, y, angle, hovered) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(-8.5, 0);
+    ctx.lineTo(-4, -4); ctx.lineTo(-4, -1.6);
+    ctx.lineTo(4, -1.6); ctx.lineTo(4, -4);
+    ctx.lineTo(8.5, 0);
+    ctx.lineTo(4, 4); ctx.lineTo(4, 1.6);
+    ctx.lineTo(-4, 1.6); ctx.lineTo(-4, 4);
+    ctx.closePath();
+    ctx.fillStyle = hovered ? '#3584e4' : '#0f172a';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.3;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawInkscapeRotateArrow(x, y, quad, hovered) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate((quad * Math.PI) / 2);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3.6;
+    ctx.beginPath();
+    ctx.arc(4, 4, 7.5, Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+    ctx.strokeStyle = hovered ? '#3584e4' : '#0f172a';
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.arc(4, 4, 7.5, Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+    // Arrowheads at both arc ends
+    ctx.fillStyle = hovered ? '#3584e4' : '#0f172a';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath(); ctx.moveTo(-6, 4); ctx.lineTo(-1, 4); ctx.lineTo(-3.5, 8); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(4, -6); ctx.lineTo(4, -1); ctx.lineTo(8, -3.5); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+
+  function classifyNodeType(n) {
+    const inDx = n.inX - n.x, inDy = n.inY - n.y;
+    const outDx = n.outX - n.x, outDy = n.outY - n.y;
+    const inL = Math.hypot(inDx, inDy), outL = Math.hypot(outDx, outDy);
+    if (inL < 1.5 || outL < 1.5) return 'cusp';
+    const dot = (inDx * outDx + inDy * outDy) / (inL * outL);
+    if (dot < -0.985) {
+      return Math.abs(inL - outL) < Math.max(2, Math.min(inL, outL) * 0.12) ? 'symmetric' : 'smooth';
+    }
+    return 'cusp';
+  }
+
+  function showDirectGradientHandles() {
+    if (!state.activeGradient || !state.selectedIds.length) return false;
+    if (state.tool === 'gradient') return true;
+    return state.tool === 'select' && state.activeDialog === 'fill' && (state.paintMode === 'linear' || state.paintMode === 'radial');
+  }
+
+  function getShapeHandles() {
+    const sp = state.activeShapeParams;
+    if (!sp || state.selectedIds.length !== 1) return [];
+    if (sp.kind === 'rect' && (state.tool === 'rect' || state.tool === 'node')) {
+      return [
+        { id: 'rect-tl', shape: 'square', x: d2sX(sp.x), y: d2sY(sp.y) },
+        { id: 'rect-br', shape: 'square', x: d2sX(sp.x + sp.width), y: d2sY(sp.y + sp.height) },
+        { id: 'rect-rx', shape: 'circle', x: d2sX(sp.x + sp.width), y: d2sY(sp.y + Math.max(0, sp.rx)) },
+      ];
+    }
+    if ((sp.kind === 'circle' || sp.kind === 'ellipse') && (state.tool === 'ellipse' || state.tool === 'node')) {
+      return [
+        { id: 'ell-r', shape: 'square', x: d2sX(sp.cx + sp.rx), y: d2sY(sp.cy) },
+        { id: 'ell-t', shape: 'square', x: d2sX(sp.cx), y: d2sY(sp.cy - sp.ry) },
+      ];
+    }
+    return [];
   }
 
   function getGradHandleCoords(g) {
@@ -241,6 +341,7 @@ export function initCanvas(actions) {
     }
     const pc = { x: d2sX(g.cx), y: d2sY(g.cy) };
     const pr = { x: d2sX(g.cx + g.r), y: d2sY(g.cy) };
+    const prY = { x: d2sX(g.cx), y: d2sY(g.cy - g.r) };
     const stops = (g.stops || []).map((st, idx) => ({
       idx,
       offset: st.offset,
@@ -248,7 +349,7 @@ export function initCanvas(actions) {
       sx: pc.x + (pr.x - pc.x) * st.offset,
       sy: pc.y + (pr.y - pc.y) * st.offset,
     }));
-    return { type: 'radial', pc, pr, stops };
+    return { type: 'radial', pc, pr, prY, stops };
   }
 
   function drawOverlays() {
@@ -350,106 +451,160 @@ export function initCanvas(actions) {
       }
     }
 
-    // 4. Select tool overlays
+    // 4. Authentic Inkscape Select Tool Overlays (Black/White Dashed Box + Double-Headed Arrows + Rotate/Skew + Draggable Pivot)
     if (state.tool === 'select' && state.selectedIds.length > 0) {
       const b = getSelectionUnionBBox();
       if (b) {
-        const sx = d2sX(b.x), sy = d2sY(b.y), sw = b.width * state.zoom, sh = b.height * state.zoom;
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([5, 3]);
+        const sx = Math.round(d2sX(b.x)) + 0.5, sy = Math.round(d2sY(b.y)) + 0.5;
+        const sw = b.width * state.zoom, sh = b.height * state.zoom;
+        // Authentic Inkscape alternating black & white dashed bounding box
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = '#ffffff';
+        ctx.setLineDash([4, 4]);
+        ctx.lineDashOffset = 0;
+        ctx.strokeRect(sx, sy, sw, sh);
+        ctx.strokeStyle = '#000000';
+        ctx.lineDashOffset = 4;
         ctx.strokeRect(sx, sy, sw, sh);
         ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
 
         if (state.selectMode === 'scale') {
-          const handles = getScaleHandles(b);
-          ctx.fillStyle = '#ffffff';
-          ctx.strokeStyle = '#0284c7';
-          ctx.lineWidth = 1.4;
-          for (const h of handles) {
-            ctx.fillRect(h.x - 4, h.y - 4, 8, 8);
-            ctx.strokeRect(h.x - 4, h.y - 4, 8, 8);
+          for (const h of getScaleHandles(b)) {
+            drawInkscapeDoubleArrow(h.x, h.y, h.ang, state.hoverHandle === h.id);
           }
         } else {
-          const corners = [[sx, sy], [sx + sw, sy], [sx + sw, sy + sh], [sx, sy + sh]];
-          ctx.fillStyle = '#38bdf8';
-          ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = 1.4;
-          for (const [cx, cy] of corners) {
-            ctx.beginPath();
-            ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
+          const rs = getRotateSkewHandles(b);
+          for (const rh of rs.rot) {
+            drawInkscapeRotateArrow(rh.x, rh.y, rh.quad, state.hoverHandle === rh.id);
           }
-          const mx = sx + sw / 2, my = sy + sh / 2;
-          ctx.strokeStyle = '#38bdf8';
+          for (const shH of rs.skew) {
+            drawInkscapeDoubleArrow(shH.x, shH.y, shH.axis === 'x' ? 0 : Math.PI / 2, state.hoverHandle === shH.id);
+          }
+          // Draggable Rotation Center Crosshair (+)
+          const pivDoc = state.rotationPivot || { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+          const px = d2sX(pivDoc.x), py = d2sY(pivDoc.y);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.moveTo(mx - 6, my); ctx.lineTo(mx + 6, my);
-          ctx.moveTo(mx, my - 6); ctx.lineTo(mx, my + 6);
+          ctx.moveTo(px - 8, py); ctx.lineTo(px + 8, py);
+          ctx.moveTo(px, py - 8); ctx.lineTo(px, py + 8);
+          ctx.stroke();
+          ctx.strokeStyle = state.hoverHandle === 'pivot' ? '#f97316' : '#0f172a';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(px - 8, py); ctx.lineTo(px + 8, py);
+          ctx.moveTo(px, py - 8); ctx.lineTo(px, py + 8);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(px, py, 3, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
     }
 
-    // 5. On-Canvas Gradient Tool overlays (G)
-    if (state.tool === 'gradient' && state.activeGradient) {
+    // 4B. Live On-Canvas Parametric Shape Handles (<rect> rx corner rounding & <ellipse> radii)
+    const shapeHandles = getShapeHandles();
+    if (shapeHandles.length > 0) {
+      for (const sh of shapeHandles) {
+        const isHov = state.hoverHandle === sh.id;
+        ctx.fillStyle = isHov ? '#f97316' : '#ffffff';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.4;
+        if (sh.shape === 'circle') {
+          ctx.beginPath();
+          ctx.arc(sh.x, sh.y, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.fillRect(sh.x - 4.5, sh.y - 4.5, 9, 9);
+          ctx.strokeRect(sh.x - 4.5, sh.y - 4.5, 9, 9);
+        }
+      }
+      if (state.activeShapeParams?.kind === 'rect' && state.activeShapeParams.rx > 0.5) {
+        const sp = state.activeShapeParams;
+        const rxX = d2sX(sp.x + sp.width) + 10, rxY = d2sY(sp.y + sp.rx) + 4;
+        ctx.font = '10px ui-monospace, monospace';
+        const lbl = `rx: ${sp.rx.toFixed(0)}px`;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(rxX - 3, rxY - 11, ctx.measureText(lbl).width + 6, 14);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillText(lbl, rxX, rxY);
+      }
+    }
+
+    // 5. Authentic Inkscape Direct On-Canvas Gradient Handles (Square start · Diamond mid · Circle end · L-radial axes)
+    if (showDirectGradientHandles()) {
       const gh = getGradHandleCoords(state.activeGradient);
       if (gh) {
         ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 3.5;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
         if (gh.type === 'linear') {
-          ctx.moveTo(gh.p1.x, gh.p1.y);
-          ctx.lineTo(gh.p2.x, gh.p2.y);
+          ctx.moveTo(gh.p1.x, gh.p1.y); ctx.lineTo(gh.p2.x, gh.p2.y);
         } else {
-          ctx.moveTo(gh.pc.x, gh.pc.y);
-          ctx.lineTo(gh.pr.x, gh.pr.y);
+          ctx.moveTo(gh.prY.x, gh.prY.y); ctx.lineTo(gh.pc.x, gh.pc.y); ctx.lineTo(gh.pr.x, gh.pr.y);
         }
         ctx.stroke();
 
         ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
         if (gh.type === 'linear') {
-          ctx.moveTo(gh.p1.x, gh.p1.y);
-          ctx.lineTo(gh.p2.x, gh.p2.y);
+          ctx.moveTo(gh.p1.x, gh.p1.y); ctx.lineTo(gh.p2.x, gh.p2.y);
         } else {
-          ctx.moveTo(gh.pc.x, gh.pc.y);
-          ctx.lineTo(gh.pr.x, gh.pr.y);
+          ctx.moveTo(gh.prY.x, gh.prY.y); ctx.lineTo(gh.pc.x, gh.pc.y); ctx.lineTo(gh.pr.x, gh.pr.y);
         }
         ctx.stroke();
 
-        // Draw radial outer circle lightly
         if (gh.type === 'radial') {
           const radPx = Math.hypot(gh.pr.x - gh.pc.x, gh.pr.y - gh.pc.y);
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
           ctx.setLineDash([4, 3]);
-          ctx.beginPath();
-          ctx.arc(gh.pc.x, gh.pc.y, radPx, 0, Math.PI * 2);
-          ctx.stroke();
+          ctx.beginPath(); ctx.arc(gh.pc.x, gh.pc.y, radPx, 0, Math.PI * 2); ctx.stroke();
           ctx.setLineDash([]);
+          // Vertical Y-radius circle handle (Inkscape L-axis)
+          ctx.fillStyle = gh.stops[gh.stops.length - 1]?.color || '#ffffff';
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.arc(gh.prY.x, gh.prY.y, 5.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         }
 
-        // Draw stops
+        // Draw Inkscape stop shapes with dark halo for high contrast: Start = Square, Mid = Diamond, End = Circle
+        const lastIdx = gh.stops.length - 1;
         for (const st of gh.stops) {
           const isSel = st.idx === state.selectedGradStop;
+          const strokeCol = isSel ? '#facc15' : '#ffffff';
+          const drawStopPath = () => {
+            if (st.idx === 0) {
+              ctx.beginPath(); ctx.rect(st.sx - 6, st.sy - 6, 12, 12);
+            } else if (st.idx === lastIdx) {
+              ctx.beginPath(); ctx.arc(st.sx, st.sy, isSel ? 7 : 6, 0, Math.PI * 2);
+            } else {
+              const r = isSel ? 8 : 6.5;
+              ctx.beginPath();
+              ctx.moveTo(st.sx, st.sy - r);
+              ctx.lineTo(st.sx + r, st.sy);
+              ctx.lineTo(st.sx, st.sy + r);
+              ctx.lineTo(st.sx - r, st.sy);
+              ctx.closePath();
+            }
+          };
+          drawStopPath();
+          ctx.strokeStyle = '#0f172a';
+          ctx.lineWidth = isSel ? 5.0 : 3.6;
+          ctx.stroke();
           ctx.fillStyle = st.color || '#ffffff';
-          ctx.strokeStyle = isSel ? '#facc15' : '#ffffff';
-          ctx.lineWidth = isSel ? 2.8 : 2;
-          ctx.beginPath();
-          if (st.idx === 0) {
-            ctx.rect(st.sx - 6, st.sy - 6, 12, 12);
-          } else {
-            ctx.arc(st.sx, st.sy, isSel ? 7 : 5.5, 0, Math.PI * 2);
-          }
           ctx.fill();
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = isSel ? 2.4 : 1.7;
           ctx.stroke();
         }
       }
     }
 
-    // 6. Node Tool overlays (multi-node selection + 2Geom Bezier skeleton)
-    if (state.tool === 'node' && state.nodeSubpaths.length > 0) {
+    // 6. Authentic Inkscape Node Tool Overlays (Diamond=Cusp, Square=Smooth, Circle=Symmetric + Curve Drag)
+    if (state.tool === 'node' && state.nodeSubpaths.length > 0 && !shapeHandles.length) {
       ctx.strokeStyle = '#ef4444';
       ctx.lineWidth = 1.25;
       for (const sub of state.nodeSubpaths) {
@@ -473,34 +628,42 @@ export function initCanvas(actions) {
         for (let i = 0; i < ns.length; i++) {
           const n = ns[i];
           const nx = d2sX(n.x), ny = d2sY(n.y);
-          const isSel = state.selectedNodes.has(`${s}:${i}`) ||
+          const key = `${s}:${i}`;
+          const isSel = state.selectedNodes.has(key) ||
             (state.selectedNode && state.selectedNode.subIdx === s && state.selectedNode.nodeIdx === i);
+          const isHov = state.hoverNodeKey === key;
 
           if (state.showNodeHandles) {
             const drawHandle = (hx, hy) => {
               if (Math.hypot(hx - nx, hy - ny) < 2) return;
               ctx.strokeStyle = '#38bdf8';
               ctx.lineWidth = 1;
-              ctx.beginPath();
-              ctx.moveTo(nx, ny);
-              ctx.lineTo(hx, hy);
-              ctx.stroke();
-              ctx.fillStyle = isSel ? '#facc15' : '#38bdf8';
+              ctx.beginPath(); ctx.moveTo(nx, ny); ctx.lineTo(hx, hy); ctx.stroke();
+              ctx.fillStyle = isSel ? '#38bdf8' : '#ffffff';
               ctx.strokeStyle = '#0f172a';
-              ctx.beginPath();
-              ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
+              ctx.beginPath(); ctx.arc(hx, hy, 3.8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
             };
             drawHandle(d2sX(n.inX), d2sY(n.inY));
             drawHandle(d2sX(n.outX), d2sY(n.outY));
           }
 
-          ctx.fillStyle = isSel ? '#facc15' : '#ffffff';
-          ctx.strokeStyle = isSel ? '#b45309' : '#0284c7';
-          ctx.lineWidth = 1.5;
-          ctx.fillRect(nx - 4.5, ny - 4.5, 9, 9);
-          ctx.strokeRect(nx - 4.5, ny - 4.5, 9, 9);
+          const nType = classifyNodeType(n);
+          ctx.fillStyle = isHov ? '#f97316' : (isSel ? '#38bdf8' : '#e2e8f0');
+          ctx.strokeStyle = isSel ? '#ffffff' : '#0f172a';
+          ctx.lineWidth = 1.4;
+          if (nType === 'cusp') {
+            ctx.save();
+            ctx.translate(nx, ny);
+            ctx.rotate(Math.PI / 4);
+            ctx.fillRect(-4.5, -4.5, 9, 9);
+            ctx.strokeRect(-4.5, -4.5, 9, 9);
+            ctx.restore();
+          } else if (nType === 'symmetric') {
+            ctx.beginPath(); ctx.arc(nx, ny, 5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else {
+            ctx.fillRect(nx - 4.5, ny - 4.5, 9, 9);
+            ctx.strokeRect(nx - 4.5, ny - 4.5, 9, 9);
+          }
         }
       }
     }
@@ -991,7 +1154,7 @@ export function initCanvas(actions) {
   setupRulerGuideDrag(rulerH, true);
   setupRulerGuideDrag(rulerV, false);
 
-  // Drag & Drop SVG or Raster Image onto Canvas Viewport
+  // Drag & Drop Palette Swatch, SVG, DXF, PDF/AI, or Raster Image onto Canvas Viewport
   viewportEl.addEventListener('dragover', (e) => {
     e.preventDefault();
     viewportEl.classList.add('drop-active');
@@ -1000,8 +1163,33 @@ export function initCanvas(actions) {
   viewportEl.addEventListener('drop', async (e) => {
     e.preventDefault();
     viewportEl.classList.remove('drop-active');
+    if (!state.engine) return;
+
+    // Authentic Inkscape feature: Drop a palette swatch directly onto any shape on canvas!
+    const droppedHex = e.dataTransfer?.getData('text/x-inkscape-color');
+    if (droppedHex) {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const prop = e.shiftKey ? 'stroke' : 'fill';
+      const hitId = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      if (hitId) {
+        await state.engine.call('setStyleProperty', hitId, prop, droppedHex);
+        state.selectedIds = [hitId];
+        if (prop === 'fill') state.defaultFill = droppedHex;
+        else state.defaultStroke = droppedHex;
+        state.recordHistory(`Drop ${droppedHex} onto ${prop}`);
+        await state.refreshUI();
+        render();
+        state.setStatus(`Dropped ${droppedHex} onto #${hitId} (${prop}).`);
+      } else if (state.selectedIds.length) {
+        await applyStyleToSelection(prop, droppedHex, true);
+      }
+      return;
+    }
+
     const file = e.dataTransfer?.files?.[0];
-    if (!file || !state.engine) return;
+    if (!file) return;
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.svg') || file.type === 'image/svg+xml') {
       const text = await file.text();
@@ -1133,6 +1321,34 @@ export function initCanvas(actions) {
     } else {
       await state.engine.call('setLinearGradientStops', targetId, prop, g.x1, g.y1, g.x2, g.y2, stopsJson, commit);
     }
+  }
+
+  function hitTestDirectGradientHandle(sx, sy) {
+    if (!showDirectGradientHandles() || !state.activeGradient) return null;
+    const gh = getGradHandleCoords(state.activeGradient);
+    if (!gh) return null;
+    if (gh.type === 'radial' && gh.prY && Math.hypot(gh.prY.x - sx, gh.prY.y - sy) <= 10) {
+      return { kind: 'grad-radius', stopIdx: gh.stops.length - 1 };
+    }
+    for (let i = gh.stops.length - 1; i >= 0; i--) {
+      const st = gh.stops[i];
+      if (Math.hypot(st.sx - sx, st.sy - sy) <= 10) {
+        if (gh.type === 'linear' && st.idx === 0) return { kind: 'grad-p1', stopIdx: 0 };
+        if (gh.type === 'linear' && st.idx === gh.stops.length - 1) return { kind: 'grad-p2', stopIdx: st.idx };
+        if (gh.type === 'radial' && st.idx === 0) return { kind: 'grad-center', stopIdx: 0 };
+        if (gh.type === 'radial' && st.idx === gh.stops.length - 1) return { kind: 'grad-radius', stopIdx: st.idx };
+        return { kind: 'grad-stop', stopIdx: st.idx };
+      }
+    }
+    return null;
+  }
+
+  function hitTestShapeHandle(sx, sy) {
+    const handles = getShapeHandles();
+    for (const h of handles) {
+      if (Math.hypot(h.x - sx, h.y - sy) <= 10) return h;
+    }
+    return null;
   }
 
   function hitTestShapeBuilderRegion(docX, docY) {
@@ -1325,38 +1541,38 @@ export function initCanvas(actions) {
       return;
     }
 
+    // Direct On-Canvas Gradient Handle Editing (works in Gradient Tool AND directly in Select Tool when Fill & Stroke is open!)
+    const hitGrad = hitTestDirectGradientHandle(sx, sy);
+    if (hitGrad) {
+      state.selectedGradStop = hitGrad.stopIdx;
+      drag = { kind: hitGrad.kind, stopIdx: hitGrad.stopIdx, moved: false };
+      if (typeof state.syncActiveGradStopToWheel === 'function') state.syncActiveGradStopToWheel();
+      redrawOverlays();
+      return;
+    }
+
+    // Live Parametric Shape Handles (<rect> size & corner-rounding rx, <ellipse> rx/ry)
+    const hitShape = hitTestShapeHandle(sx, sy);
+    if (hitShape && state.activeShapeParams && state.selectedIds[0]) {
+      drag = {
+        kind: 'shape-handle',
+        handleId: hitShape.id,
+        id: state.selectedIds[0],
+        orig: { ...state.activeShapeParams },
+        cur: { ...state.activeShapeParams },
+        moved: false,
+      };
+      redrawOverlays();
+      return;
+    }
+
     // Gradient Tool (G)
     if (state.tool === 'gradient') {
-      if (state.activeGradient && state.selectedIds.length) {
-        const gh = getGradHandleCoords(state.activeGradient);
-        if (gh) {
-          // Check stops first
-          for (let i = gh.stops.length - 1; i >= 0; i--) {
-            const st = gh.stops[i];
-            if (Math.hypot(st.sx - sx, st.sy - sy) <= 9) {
-              state.selectedGradStop = st.idx;
-              if (gh.type === 'linear' && st.idx === 0) {
-                drag = { kind: 'grad-p1', moved: false };
-              } else if (gh.type === 'linear' && st.idx === gh.stops.length - 1) {
-                drag = { kind: 'grad-p2', moved: false };
-              } else if (gh.type === 'radial' && st.idx === 0) {
-                drag = { kind: 'grad-center', moved: false };
-              } else if (gh.type === 'radial' && st.idx === gh.stops.length - 1) {
-                drag = { kind: 'grad-radius', moved: false };
-              } else {
-                drag = { kind: 'grad-stop', stopIdx: st.idx, moved: false };
-              }
-              await state.refreshUI();
-              redrawOverlays();
-              return;
-            }
-          }
-        }
-      }
       // Click to select object or drag to create a fresh linear gradient on it
       const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
       if (picked) {
         state.selectedIds = [picked];
+        state.rotationPivot = null;
         drag = { kind: 'grad-new', targetId: picked, dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy, moved: false };
         await state.refreshUI();
         redrawOverlays();
@@ -1428,10 +1644,20 @@ export function initCanvas(actions) {
         redrawOverlays();
         return;
       }
+      // Authentic Inkscape feature: Drag directly on any Bezier curve segment to bend it!
+      if (state.nodeEditId && state.nodeSubpaths.length > 0 && !getShapeHandles().length) {
+        const hitSeg = findClosestBezierSegment(sx, sy);
+        if (hitSeg) {
+          drag = { kind: 'bend-segment', subIdx: hitSeg.subIdx, segIdx: hitSeg.segIdx, t: hitSeg.t, lastDocX: rawDx, lastDocY: rawDy, moved: false };
+          redrawOverlays();
+          return;
+        }
+      }
       const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
       if (picked && picked !== state.nodeEditId) {
         state.selectedIds = [picked];
         state.nodeEditId = picked;
+        state.rotationPivot = null;
         state.selectedNode = null;
         state.selectedNodes = new Set();
         await state.refreshUI();
@@ -1461,18 +1687,51 @@ export function initCanvas(actions) {
       if (b && state.selectedIds.length > 0) {
         if (state.selectMode === 'scale') {
           for (const h of getScaleHandles(b)) {
-            if (Math.hypot(h.x - sx, h.y - sy) <= 7) {
+            if (Math.hypot(h.x - sx, h.y - sy) <= 11) {
               drag = { kind: 'scale', handle: h, origBBox: { ...b }, curBBox: { ...b }, moved: false };
               return;
             }
           }
         } else {
-          const sx0 = d2sX(b.x), sy0 = d2sY(b.y), sw = b.width * state.zoom, sh = b.height * state.zoom;
-          const corners = [[sx0, sy0], [sx0 + sw, sy0], [sx0 + sw, sy0 + sh], [sx0, sy0 + sh]];
-          for (const [cx, cy] of corners) {
-            if (Math.hypot(cx - sx, cy - sy) <= 9) {
-              const mx = sx0 + sw / 2, my = sy0 + sh / 2;
-              drag = { kind: 'rotate', cx: mx, cy: my, lastAngle: Math.atan2(sy - my, sx - mx), moved: false };
+          const rs = getRotateSkewHandles(b);
+          const pivDoc = state.rotationPivot || { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+          const px = d2sX(pivDoc.x), py = d2sY(pivDoc.y);
+          // 1. Draggable Rotation Center Crosshair (+): Shift+Click resets to center
+          if (Math.hypot(px - sx, py - sy) <= 11) {
+            if (e.shiftKey) {
+              state.rotationPivot = null;
+              state.setStatus('Reset rotation center (+) to object center.');
+              redrawOverlays();
+              return;
+            }
+            drag = { kind: 'drag-pivot', moved: false };
+            return;
+          }
+          // 2. Corner Curved Rotation Arrows
+          for (const rh of rs.rot) {
+            if (Math.hypot(rh.x - sx, rh.y - sy) <= 12) {
+              drag = {
+                kind: 'rotate',
+                pivDoc: { ...pivDoc },
+                cx: px,
+                cy: py,
+                lastAngle: Math.atan2(sy - py, sx - px),
+                moved: false,
+              };
+              return;
+            }
+          }
+          // 3. Edge Skew Arrows
+          for (const shH of rs.skew) {
+            if (Math.hypot(shH.x - sx, shH.y - sy) <= 12) {
+              drag = {
+                kind: 'skew',
+                handle: shH,
+                span: Math.max(20, shH.axis === 'x' ? b.height : b.width),
+                lastDocX: rawDx,
+                lastDocY: rawDy,
+                moved: false,
+              };
               return;
             }
           }
@@ -1486,9 +1745,11 @@ export function initCanvas(actions) {
           if (state.selectedIds.includes(picked)) state.selectedIds = state.selectedIds.filter((x) => x !== picked);
           else state.selectedIds = [...state.selectedIds, picked];
           state.selectMode = 'scale';
+          state.rotationPivot = null;
         } else if (!state.selectedIds.includes(picked)) {
           state.selectedIds = [picked];
           state.selectMode = 'scale';
+          state.rotationPivot = null;
         }
         drag = {
           kind: 'move',
@@ -1503,6 +1764,7 @@ export function initCanvas(actions) {
       } else {
         if (!e.shiftKey) state.selectedIds = [];
         state.selectMode = 'scale';
+        state.rotationPivot = null;
         drag = { kind: 'marquee', startX: sx, startY: sy, curX: sx, curY: sy };
         await state.refreshUI();
         redrawOverlays();
@@ -1536,19 +1798,56 @@ export function initCanvas(actions) {
     if (state.collab && state.collab.isConnected) state.collab.broadcastCursor(rawDx, rawDy);
 
     if (!drag) {
+      let needsOverlay = false;
+      let nextHov = null;
+      let nextNodeHov = null;
+
+      if (state.tool === 'select' && state.selectedIds.length > 0) {
+        const b = getSelectionUnionBBox();
+        if (b) {
+          if (state.selectMode === 'scale') {
+            for (const h of getScaleHandles(b)) {
+              if (Math.hypot(h.x - sx, h.y - sy) <= 11) { nextHov = h.id; break; }
+            }
+          } else {
+            const rs = getRotateSkewHandles(b);
+            const pivDoc = state.rotationPivot || { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+            if (Math.hypot(d2sX(pivDoc.x) - sx, d2sY(pivDoc.y) - sy) <= 11) {
+              nextHov = 'pivot';
+            } else {
+              for (const rh of rs.rot) { if (Math.hypot(rh.x - sx, rh.y - sy) <= 12) { nextHov = rh.id; break; } }
+              if (!nextHov) {
+                for (const shH of rs.skew) { if (Math.hypot(shH.x - sx, shH.y - sy) <= 12) { nextHov = shH.id; break; } }
+              }
+            }
+          }
+        }
+      }
+      const shHit = hitTestShapeHandle(sx, sy);
+      if (shHit) nextHov = shHit.id;
+
+      if (state.tool === 'node' && state.nodeSubpaths.length > 0 && !getShapeHandles().length) {
+        const nh = hitTestNodeOrHandle(sx, sy);
+        if (nh && nh.part === 'anchor') nextNodeHov = `${nh.subIdx}:${nh.nodeIdx}`;
+      }
+
+      if (nextHov !== state.hoverHandle) { state.hoverHandle = nextHov; needsOverlay = true; }
+      if (nextNodeHov !== state.hoverNodeKey) { state.hoverNodeKey = nextNodeHov; needsOverlay = true; }
+
       if (state.tool === 'shapebuilder' && state.shapeBuilderRegions.length) {
         const hIdx = hitTestShapeBuilderRegion(rawDx, rawDy);
         if (hIdx !== state.shapeBuilderHover) {
           state.shapeBuilderHover = hIdx;
-          redrawOverlays();
+          needsOverlay = true;
         }
       } else if (state.tool === 'pen' && state.penPoints.length > 0) {
         const sn = await smartSnap(rawDx, rawDy, []);
         state.penCursor = { x: sn.x, y: sn.y };
-        redrawOverlays();
-      } else {
-        drawRulers();
+        needsOverlay = true;
       }
+
+      if (needsOverlay) redrawOverlays();
+      else drawRulers();
       return;
     }
 
@@ -1644,15 +1943,99 @@ export function initCanvas(actions) {
         b.height *= scaleY;
         render();
       }
+    } else if (drag.kind === 'drag-pivot') {
+      const sn = await smartSnap(rawDx, rawDy, []);
+      state.rotationPivot = { x: sn.x, y: sn.y };
+      drag.moved = true;
+      redrawOverlays();
     } else if (drag.kind === 'rotate') {
       const ang = Math.atan2(sy - drag.cy, sx - drag.cx);
       const deg = ((ang - drag.lastAngle) * 180) / Math.PI;
       if (Math.abs(deg) > 0.25) {
         drag.lastAngle = ang;
         drag.moved = true;
-        for (const id of state.selectedIds) state.engine.call('rotateObjectLive', id, deg);
+        for (const id of state.selectedIds) {
+          state.engine.call('rotateObjectAbout', id, deg, drag.pivDoc.x, drag.pivDoc.y, false);
+        }
         render();
       }
+    } else if (drag.kind === 'skew') {
+      const h = drag.handle;
+      const ddx = rawDx - drag.lastDocX;
+      const ddy = rawDy - drag.lastDocY;
+      const delta = h.axis === 'x' ? ddx : ddy;
+      if (Math.abs(delta) > 0.5) {
+        drag.lastDocX = rawDx;
+        drag.lastDocY = rawDy;
+        drag.moved = true;
+        const deg = Math.max(-25, Math.min(25, (Math.atan2(delta * h.sign, drag.span) * 180) / Math.PI));
+        const sxDeg = h.axis === 'x' ? deg : 0;
+        const syDeg = h.axis === 'y' ? deg : 0;
+        for (const id of state.selectedIds) {
+          state.engine.call('skewObjectAbout', id, sxDeg, syDeg, h.anchorX, h.anchorY, false);
+        }
+        render();
+      }
+    } else if (drag.kind === 'shape-handle') {
+      const cur = drag.cur;
+      if (cur.kind === 'rect') {
+        if (drag.handleId === 'rect-rx') {
+          const maxR = Math.min(cur.width, cur.height) / 2;
+          cur.rx = Math.max(0, Math.min(maxR, rawDy - cur.y));
+          state.rectRx = Math.round(cur.rx);
+        } else if (drag.handleId === 'rect-br') {
+          cur.width = Math.max(4, rawDx - cur.x);
+          cur.height = Math.max(4, rawDy - cur.y);
+          cur.rx = Math.min(cur.rx, Math.min(cur.width, cur.height) / 2);
+        } else if (drag.handleId === 'rect-tl') {
+          const r = drag.orig.x + drag.orig.width;
+          const btm = drag.orig.y + drag.orig.height;
+          cur.x = Math.min(r - 4, rawDx);
+          cur.y = Math.min(btm - 4, rawDy);
+          cur.width = r - cur.x;
+          cur.height = btm - cur.y;
+          cur.rx = Math.min(cur.rx, Math.min(cur.width, cur.height) / 2);
+        }
+        state.activeShapeParams = { ...cur };
+        drag.moved = true;
+        state.engine.call('setRectParams', drag.id, cur.x, cur.y, cur.width, cur.height, cur.rx, false);
+        render();
+      } else if (cur.kind === 'circle' || cur.kind === 'ellipse') {
+        if (drag.handleId === 'ell-r') {
+          cur.rx = Math.max(2, Math.abs(rawDx - cur.cx));
+          if (e.shiftKey) cur.ry = cur.rx;
+        } else if (drag.handleId === 'ell-t') {
+          cur.ry = Math.max(2, Math.abs(cur.cy - rawDy));
+          if (e.shiftKey) cur.rx = cur.ry;
+        }
+        state.activeShapeParams = { ...cur };
+        drag.moved = true;
+        state.engine.call('setEllipseParams', drag.id, cur.cx, cur.cy, cur.rx, cur.ry, false);
+        render();
+      }
+    } else if (drag.kind === 'bend-segment') {
+      const sub = state.nodeSubpaths[drag.subIdx];
+      if (!sub) return;
+      const a = sub.nodes[drag.segIdx];
+      const b = sub.nodes[(drag.segIdx + 1) % sub.nodes.length];
+      if (!a || !b) return;
+      const ddx = rawDx - drag.lastDocX;
+      const ddy = rawDy - drag.lastDocY;
+      drag.lastDocX = rawDx;
+      drag.lastDocY = rawDy;
+      const wA = (1 - drag.t) * 1.65;
+      const wB = drag.t * 1.65;
+      a.outX += ddx * wA;
+      a.outY += ddy * wA;
+      b.inX += ddx * wB;
+      b.inY += ddy * wB;
+      drag.moved = true;
+      const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), false);
+      if (newId && newId !== state.nodeEditId) {
+        state.nodeEditId = newId;
+        state.selectedIds = [newId];
+      }
+      render();
     } else if (drag.kind === 'node-drag') {
       const sn = await smartSnap(rawDx, rawDy, state.nodeEditId ? [state.nodeEditId] : []);
       if (drag.part === 'anchor') {
@@ -1702,8 +2085,16 @@ export function initCanvas(actions) {
         const vx = x2 - x1, vy = y2 - y1;
         const len2 = vx * vx + vy * vy || 1;
         const t = Math.max(0.01, Math.min(0.99, ((rawDx - x1) * vx + (rawDy - y1) * vy) / len2));
-        g.stops[drag.stopIdx].offset = Number(t.toFixed(3));
-        g.stops.sort((a, b) => a.offset - b.offset);
+        const draggedStop = g.stops[drag.stopIdx];
+        if (draggedStop) {
+          draggedStop.offset = Number(t.toFixed(3));
+          g.stops.sort((a, b) => a.offset - b.offset);
+          const nextIdx = g.stops.indexOf(draggedStop);
+          drag.stopIdx = nextIdx;
+          state.selectedGradStop = nextIdx;
+          state.gradStops = g.stops.map((s) => ({ offset: s.offset, color: s.color }));
+          if (typeof state.syncActiveGradStopToWheel === 'function') state.syncActiveGradStopToWheel();
+        }
       }
       drag.moved = true;
       await pushActiveGradient(false);
@@ -1883,10 +2274,33 @@ export function initCanvas(actions) {
       await state.engine.call('commitUndo', 'Scale object');
       state.recordHistory('Scale object');
       await state.refreshUI();
+    } else if (finished.kind === 'drag-pivot') {
+      state.setStatus('Moved rotation center (+). Shift+Click crosshair to reset to center.');
+      redrawOverlays();
     } else if (finished.kind === 'rotate' && finished.moved) {
       await state.engine.call('commitUndo', 'Rotate object');
       state.recordHistory('Rotate object');
       await state.refreshUI();
+    } else if (finished.kind === 'skew' && finished.moved) {
+      await state.engine.call('commitUndo', 'Skew object');
+      state.recordHistory('Skew object');
+      await state.refreshUI();
+    } else if (finished.kind === 'shape-handle' && finished.moved) {
+      const cur = finished.cur;
+      if (cur.kind === 'rect') {
+        await state.engine.call('setRectParams', finished.id, cur.x, cur.y, cur.width, cur.height, cur.rx, true);
+        state.recordHistory(finished.handleId === 'rect-rx' ? `Round corners (rx=${Math.round(cur.rx)})` : 'Resize rectangle');
+      } else {
+        await state.engine.call('setEllipseParams', finished.id, cur.cx, cur.cy, cur.rx, cur.ry, true);
+        state.recordHistory('Resize ellipse');
+      }
+      await state.refreshUI();
+      render();
+    } else if (finished.kind === 'bend-segment' && finished.moved) {
+      await state.engine.call('commitUndo', 'Bend curve segment');
+      state.recordHistory('Bend curve segment');
+      await state.refreshUI();
+      render();
     } else if (finished.kind === 'node-drag' && finished.moved) {
       await state.engine.call('commitUndo', 'Edit path nodes');
       state.recordHistory('Edit path nodes');
@@ -2064,7 +2478,7 @@ export function initCanvas(actions) {
         render();
         state.setStatus('Inserted node via de Casteljau Bezier subdivision.');
       }
-    } else if (state.tool === 'gradient' && state.activeGradient) {
+    } else if (showDirectGradientHandles() && state.activeGradient) {
       // Double-click along gradient line inserts a new stop
       const g = state.activeGradient;
       const dx = s2dX(sx), dy = s2dY(sy);
@@ -2112,4 +2526,6 @@ export function initCanvas(actions) {
   state.redrawOverlays = redrawOverlays;
   state.fitPage = fitPage;
   state.setTool = setTool;
+  state.pushActiveGradient = pushActiveGradient;
+  state.showDirectGradientHandles = showDirectGradientHandles;
 }

@@ -1,5 +1,5 @@
 // Offline-first PWA Service Worker for Inkscape web
-const CACHE_NAME = 'inkscape-web-v3';
+const CACHE_NAME = 'inkscape-web-v4';
 const CORE_ASSETS = [
   './',
   './index.html',

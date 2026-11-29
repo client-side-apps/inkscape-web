@@ -65,6 +65,11 @@ self.onmessage = async (ev) => {
       const primaryId = cleanSelected[0] || null;
       const activeLpes = primaryId ? JSON.parse(session.listLpes(primaryId)) : [];
       const activeStyle = primaryId ? session.getObjectStyle(primaryId) : '';
+      let activeShapeParams = null;
+      if (primaryId) {
+        const spj = session.getShapeParams(primaryId);
+        if (spj && spj !== 'null') activeShapeParams = JSON.parse(spj);
+      }
       let activeGradient = null;
       const gTarget = gradId || primaryId;
       if (gTarget && validSet.has(gTarget)) {
@@ -89,6 +94,7 @@ self.onmessage = async (ev) => {
         bboxes,
         activeLpes,
         activeStyle,
+        activeShapeParams,
         activeGradient,
         nodeSubpaths,
         xml: includeXml ? session.exportSvg() : null,

@@ -230,13 +230,35 @@ export function buildActions() {
     },
     'delete': async () => {
       if (!state.engine || !state.selectedIds.length) return;
+      // Authentic Inkscape behavior: Delete on an intermediate gradient stop removes just that stop!
+      if (state.showDirectGradientHandles?.() && state.activeGradient && state.gradStops.length > 2 &&
+          state.selectedGradStop > 0 && state.selectedGradStop < state.gradStops.length - 1) {
+        state.gradStops.splice(state.selectedGradStop, 1);
+        state.activeGradient.stops = state.gradStops.map((s) => ({ offset: s.offset, color: s.color }));
+        state.selectedGradStop = Math.max(0, state.selectedGradStop - 1);
+        await state.pushActiveGradient(true);
+        state.recordHistory('Delete gradient stop');
+        await state.refreshUI();
+        state.render();
+        state.setStatus('Deleted intermediate gradient stop.');
+        return;
+      }
       for (const id of state.selectedIds) await state.engine.call('deleteObject', id);
       state.selectedIds = [];
+      state.rotationPivot = null;
       state.nodeEditId = null;
       state.nodeSubpaths = [];
       state.recordHistory('Delete');
       await state.refreshUI();
       state.render();
+    },
+    'swap-fill-stroke': async () => {
+      if (!state.engine || !state.selectedIds.length) return;
+      for (const id of state.selectedIds) await state.engine.call('swapFillStroke', id);
+      state.recordHistory('Swap Fill & Stroke');
+      await state.refreshUI();
+      state.render();
+      state.setStatus('Swapped Fill and Stroke paints.');
     },
     'select-all': async () => {
       const parentScope = state.activeContainer || null;
@@ -798,6 +820,7 @@ export function initMenus(actions) {
     else if (k === 'v') { actions['flip-v'](); }
     else if (e.key === '#') { actions['toggle-grid'](); }
     else if (e.key === '%') { actions['toggle-snap'](); }
+    else if (e.key === '?') { e.preventDefault(); openCommandPalette(); }
     else if (e.key === '1') { actions['zoom-100'](); }
     else if (e.key === '5') { actions['zoom-fit'](); }
     else if (e.key === '+' || e.key === '=') { actions['zoom-in'](); }
@@ -807,6 +830,150 @@ export function initMenus(actions) {
   window.addEventListener('keyup', (e) => {
     if (e.code === 'Space' && state.tool === 'pan' && state.prevTool !== 'pan') {
       state.setTool(state.prevTool);
+    }
+  });
+
+  // Authentic Inkscape Command Palette (? Quick Search across all Tools, Actions & Dialogs)
+  const PALETTE_COMMANDS = [
+    // Tools
+    { label: 'Select & Transform Tool', cat: 'Tool', kbd: 'S', run: () => state.setTool('select') },
+    { label: 'Node Tool (Edit Paths & Curves)', cat: 'Tool', kbd: 'N', run: () => state.setTool('node') },
+    { label: 'Shape Builder Tool', cat: 'Tool', kbd: 'Shift+B', run: () => state.setTool('shapebuilder') },
+    { label: 'Rectangle Tool', cat: 'Tool', kbd: 'R', run: () => state.setTool('rect') },
+    { label: 'Ellipse / Circle Tool', cat: 'Tool', kbd: 'E', run: () => state.setTool('ellipse') },
+    { label: 'Star / Polygon Tool', cat: 'Tool', kbd: '*', run: () => state.setTool('star') },
+    { label: 'Spiral Tool', cat: 'Tool', kbd: 'I', run: () => state.setTool('spiral') },
+    { label: 'Bezier Pen Tool', cat: 'Tool', kbd: 'B', run: () => state.setTool('pen') },
+    { label: 'Freehand Pencil Tool', cat: 'Tool', kbd: 'P', run: () => state.setTool('pencil') },
+    { label: 'Calligraphy Brush Tool', cat: 'Tool', kbd: 'C', run: () => state.setTool('calligraphy') },
+    { label: 'Text & Flowed Text Tool', cat: 'Tool', kbd: 'T', run: () => state.setTool('text') },
+    { label: 'Gradient Tool (Direct Canvas Stops)', cat: 'Tool', kbd: 'G', run: () => state.setTool('gradient') },
+    { label: 'Paint Bucket (Flood Fill -> Potrace)', cat: 'Tool', kbd: 'U', run: () => state.setTool('bucket') },
+    { label: 'Eyedropper Color Picker', cat: 'Tool', kbd: 'D', run: () => state.setTool('dropper') },
+    { label: 'Eraser Tool (Boolean Cut)', cat: 'Tool', kbd: 'X', run: () => state.setTool('eraser') },
+    { label: 'Spray Objects Tool', cat: 'Tool', kbd: 'A', run: () => state.setTool('spray') },
+    { label: 'Diagram Connector Tool', cat: 'Tool', kbd: 'O', run: () => state.setTool('connector') },
+    { label: 'Measure Caliper Tool', cat: 'Tool', kbd: 'M', run: () => state.setTool('measure') },
+    { label: 'Multi-Page Tool', cat: 'Tool', kbd: '', run: () => state.setTool('page') },
+    { label: 'Zoom Tool', cat: 'Tool', kbd: 'Z', run: () => state.setTool('zoom') },
+    // Path Operations
+    { label: 'Path: Union', cat: 'Path', kbd: 'Ctrl++', run: () => actions['bool-union']() },
+    { label: 'Path: Difference', cat: 'Path', kbd: 'Ctrl+-', run: () => actions['bool-diff']() },
+    { label: 'Path: Intersection', cat: 'Path', kbd: 'Ctrl+*', run: () => actions['bool-inters']() },
+    { label: 'Path: Exclusion', cat: 'Path', kbd: 'Ctrl+^', run: () => actions['bool-excl']() },
+    { label: 'Path: Division', cat: 'Path', kbd: '', run: () => actions['bool-div']() },
+    { label: 'Path: Fracture (Planar Regions)', cat: 'Path', kbd: '', run: () => actions['path-fracture']() },
+    { label: 'Path: Flatten Z-Order', cat: 'Path', kbd: '', run: () => actions['path-flatten']() },
+    { label: 'Path: Object to Path', cat: 'Path', kbd: 'Ctrl+Shift+C', run: () => actions['obj-to-path']() },
+    { label: 'Path: Stroke to Path', cat: 'Path', kbd: 'Ctrl+Alt+C', run: () => actions['stroke-to-path']() },
+    { label: 'Path: Inset (-6px)', cat: 'Path', kbd: 'Ctrl+(', run: () => actions['path-inset']() },
+    { label: 'Path: Outset (+6px)', cat: 'Path', kbd: 'Ctrl+)', run: () => actions['path-outset']() },
+    { label: 'Path: Simplify', cat: 'Path', kbd: 'Ctrl+L', run: () => actions['path-simplify']() },
+    { label: 'Path: Combine', cat: 'Path', kbd: 'Ctrl+K', run: () => actions['path-combine']() },
+    { label: 'Path: Break Apart', cat: 'Path', kbd: 'Ctrl+Shift+K', run: () => actions['path-break']() },
+    { label: 'Path: Reverse Direction', cat: 'Path', kbd: '', run: () => actions['path-reverse']() },
+    // Object & Paint
+    { label: 'Object: Swap Fill & Stroke', cat: 'Object', kbd: '', run: () => actions['swap-fill-stroke']() },
+    { label: 'Object: Group', cat: 'Object', kbd: 'Ctrl+G', run: () => actions.group() },
+    { label: 'Object: Ungroup', cat: 'Object', kbd: 'Ctrl+Shift+G', run: () => actions.ungroup() },
+    { label: 'Object: Enter Group (Isolate)', cat: 'Object', kbd: '', run: () => actions['enter-group']() },
+    { label: 'Object: Duplicate', cat: 'Object', kbd: 'Ctrl+D', run: () => actions.duplicate() },
+    { label: 'Object: Create Clone (<use>)', cat: 'Object', kbd: 'Alt+D', run: () => actions['clone-create']() },
+    { label: 'Object: Unlink Clone', cat: 'Object', kbd: 'Shift+Alt+D', run: () => actions['clone-unlink']() },
+    { label: 'Object: Set Clip', cat: 'Object', kbd: '', run: () => actions['clip-set']() },
+    { label: 'Object: Set Mask', cat: 'Object', kbd: '', run: () => actions['mask-set']() },
+    { label: 'Object: Object to Pattern', cat: 'Object', kbd: '', run: () => actions['obj-to-pattern']() },
+    { label: 'Object: Rotate 90° CW', cat: 'Object', kbd: ']', run: () => actions['rotate-cw']() },
+    { label: 'Object: Rotate 90° CCW', cat: 'Object', kbd: '[', run: () => actions['rotate-ccw']() },
+    { label: 'Object: Flip Horizontal', cat: 'Object', kbd: 'H', run: () => actions['flip-h']() },
+    { label: 'Object: Flip Vertical', cat: 'Object', kbd: 'V', run: () => actions['flip-v']() },
+    { label: 'Text: Put Text on Path', cat: 'Text', kbd: '', run: () => actions['text-on-path']() },
+    { label: 'Text: Flow Text into Shape', cat: 'Text', kbd: '', run: () => actions['text-flow-shape']() },
+    // View & Display
+    { label: 'View: Zoom to Fit Page', cat: 'View', kbd: '5', run: () => actions['zoom-fit']() },
+    { label: 'View: Zoom 100% (1:1)', cat: 'View', kbd: '1', run: () => actions['zoom-100']() },
+    { label: 'View: Toggle Page Grid', cat: 'View', kbd: '#', run: () => actions['toggle-grid']() },
+    { label: 'View: Toggle Smart Snapping', cat: 'View', kbd: '%', run: () => actions['toggle-snap']() },
+    { label: 'View: Toggle CMYK Soft-Proofing (lcms2)', cat: 'View', kbd: '', run: () => actions['toggle-cmyk']() },
+    { label: 'View: Outline Display Mode', cat: 'View', kbd: '', run: () => actions['render-1']() },
+    { label: 'View: Normal Display Mode', cat: 'View', kbd: '', run: () => actions['render-0']() },
+    // Dialogs & File
+    { label: 'Dialog: Fill & Stroke (Gradient + HSV Wheel)', cat: 'Dialog', kbd: 'Ctrl+Shift+F', run: () => actions['open-fill']() },
+    { label: 'Dialog: Layers & Objects', cat: 'Dialog', kbd: 'Ctrl+Shift+L', run: () => actions['open-layers']() },
+    { label: 'Dialog: Live Path Effects (Path FX)', cat: 'Dialog', kbd: '', run: () => actions['open-lpe']() },
+    { label: 'Dialog: Trace Bitmap (Potrace)', cat: 'Dialog', kbd: '', run: () => actions['open-trace']() },
+    { label: 'Dialog: Text & Fonts', cat: 'Dialog', kbd: '', run: () => actions['open-text']() },
+    { label: 'Dialog: Transform, Align & Tiled Clones', cat: 'Dialog', kbd: 'Ctrl+Shift+M', run: () => actions['open-transform']() },
+    { label: 'Dialog: Symbols Library', cat: 'Dialog', kbd: '', run: () => actions['open-symbols']() },
+    { label: 'Dialog: Python Extensions (Pyodide)', cat: 'Dialog', kbd: '', run: () => actions['open-python']() },
+    { label: 'Dialog: Live Multiplayer Collab', cat: 'Dialog', kbd: '', run: () => actions['open-collab']() },
+    { label: 'Dialog: Undo History & Autosave', cat: 'Dialog', kbd: '', run: () => actions['open-history']() },
+    { label: 'Dialog: Pages & Export (SVG/PDF/EPS/DXF/PNG)', cat: 'Dialog', kbd: '', run: () => actions['open-doc']() },
+    { label: 'Dialog: XML Editor', cat: 'Dialog', kbd: '', run: () => actions['open-xml']() },
+    { label: 'File: Export Multi-Page Vector PDF', cat: 'File', kbd: '', run: () => actions['export-pdf']() },
+    { label: 'File: Export Vector EPS (PostScript)', cat: 'File', kbd: '', run: () => actions['export-eps']() },
+    { label: 'File: Export AutoCAD DXF', cat: 'File', kbd: '', run: () => actions['export-dxf']() },
+  ];
+
+  const backdrop = document.getElementById('cmd-palette-backdrop');
+  const cpInput = document.getElementById('cmd-palette-input');
+  const cpList = document.getElementById('cmd-palette-list');
+  const cpBtn = document.getElementById('btn-cmd-palette');
+  let cpFiltered = [];
+  let cpActive = 0;
+
+  function closeCommandPalette() {
+    backdrop?.classList.add('hidden');
+  }
+
+  function renderCommandPaletteList() {
+    if (!cpList || !cpInput) return;
+    const q = cpInput.value.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/) : [];
+    cpFiltered = PALETTE_COMMANDS.filter((c) => {
+      if (!terms.length) return true;
+      const hay = `${c.label} ${c.cat} ${c.kbd}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+    cpActive = Math.max(0, Math.min(cpFiltered.length - 1, cpActive));
+    cpList.innerHTML = '';
+    if (!cpFiltered.length) {
+      cpList.innerHTML = '<div class="cmd-palette-item"><span style="color:#94a3b8;">No matching Inkscape commands.</span></div>';
+      return;
+    }
+    cpFiltered.slice(0, 14).forEach((cmd, idx) => {
+      const row = document.createElement('button');
+      row.className = 'cmd-palette-item' + (idx === cpActive ? ' active' : '');
+      row.innerHTML = `<span>${cmd.label}</span><span class="cmd-cat">${cmd.cat}${cmd.kbd ? ` · <kbd>${cmd.kbd}</kbd>` : ''}</span>`;
+      row.addEventListener('click', () => {
+        closeCommandPalette();
+        cmd.run();
+      });
+      cpList.appendChild(row);
+    });
+  }
+
+  function openCommandPalette() {
+    if (!backdrop || !cpInput) return;
+    closeAllMenus();
+    backdrop.classList.remove('hidden');
+    cpInput.value = '';
+    cpActive = 0;
+    renderCommandPaletteList();
+    cpInput.focus();
+  }
+
+  cpBtn?.addEventListener('click', (e) => { e.stopPropagation(); openCommandPalette(); });
+  backdrop?.addEventListener('click', (e) => { if (e.target === backdrop) closeCommandPalette(); });
+  cpInput?.addEventListener('input', () => { cpActive = 0; renderCommandPaletteList(); });
+  cpInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeCommandPalette(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); cpActive = Math.min(Math.min(13, cpFiltered.length - 1), cpActive + 1); renderCommandPaletteList(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); cpActive = Math.max(0, cpActive - 1); renderCommandPaletteList(); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = cpFiltered[cpActive];
+      if (target) { closeCommandPalette(); target.run(); }
     }
   });
 }
