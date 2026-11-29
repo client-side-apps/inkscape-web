@@ -1124,20 +1124,20 @@ export function initDialogs(actions) {
     if (!state.engine) return;
     const dpi = Number(document.getElementById('export-dpi').value) || 96;
     const buf = await state.engine.exportBinary('exportPng', dpi);
-    downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
+    downloadBlob(new Blob([buf], { type: 'image/png' }), `inkweb-${dpi}dpi.png`);
   });
   document.getElementById('btn-export-webp').addEventListener('click', async () => {
     if (!state.engine) return;
     const dpi = Number(document.getElementById('export-dpi').value) || 96;
     const buf = await state.engine.exportBinary('exportPng', dpi);
-    const sz = await exportRasterFromPngBuffer(buf, 'image/webp', `inkscape-${dpi}dpi.webp`);
+    const sz = await exportRasterFromPngBuffer(buf, 'image/webp', `inkweb-${dpi}dpi.webp`);
     state.setStatus(`Exported WebP (${(sz / 1024).toFixed(1)} KB).`);
   });
   document.getElementById('btn-export-jpeg').addEventListener('click', async () => {
     if (!state.engine) return;
     const dpi = Number(document.getElementById('export-dpi').value) || 96;
     const buf = await state.engine.exportBinary('exportPng', dpi);
-    const sz = await exportRasterFromPngBuffer(buf, 'image/jpeg', `inkscape-${dpi}dpi.jpg`);
+    const sz = await exportRasterFromPngBuffer(buf, 'image/jpeg', `inkweb-${dpi}dpi.jpg`);
     state.setStatus(`Exported JPEG (${(sz / 1024).toFixed(1)} KB).`);
   });
 
@@ -1563,6 +1563,7 @@ function renderHistoryPanel() {
       }
       await state.refreshUI();
       state.render();
+      state.scheduleAutosave();
       renderHistoryPanel();
     });
     list.appendChild(row);
@@ -2052,10 +2053,13 @@ export async function refreshUI(actions, hooks = _gradHooks) {
     }
   }
   const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
-  if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
-    const txtAreaEl = document.getElementById('txt-content-area');
-    if (txtAreaEl && document.activeElement !== txtAreaEl) {
-      txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+  if (primaryObj && primaryObj.isText) {
+    syncTextControlsFromStyle(state.activeStyle);
+    if (state.activeDialog === 'text') {
+      const txtAreaEl = document.getElementById('txt-content-area');
+      if (txtAreaEl && document.activeElement !== txtAreaEl) {
+        txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+      }
     }
   }
 
@@ -2203,6 +2207,79 @@ export async function refreshUI(actions, hooks = _gradHooks) {
   }
 }
 
+function syncTextControlsFromStyle(styleStr) {
+  if (!styleStr) return;
+  const getProp = (prop) => {
+    const m = styleStr.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i'));
+    return m ? m[1].trim() : '';
+  };
+
+  const famRaw = getProp('font-family');
+  if (famRaw) {
+    const firstFam = famRaw.split(',')[0].replace(/^['"]|['"]$/g, '').trim();
+    if (firstFam) {
+      const matched = state.fonts.find((f) => f.toLowerCase() === firstFam.toLowerCase())
+        || state.fonts.find((f) => f.toLowerCase().includes(firstFam.toLowerCase()))
+        || firstFam;
+      state.textFont = matched;
+    }
+  }
+
+  const sizeRaw = getProp('font-size');
+  if (sizeRaw) {
+    const sm = sizeRaw.match(/^([\d.]+)\s*(px|pt)?/i);
+    if (sm) {
+      const num = parseFloat(sm[1]);
+      if (isFinite(num) && num > 0) {
+        state.textSize = Math.round(sm[2]?.toLowerCase() === 'pt' ? num * (4 / 3) : num);
+      }
+    }
+  }
+
+  const weightRaw = getProp('font-weight');
+  if (weightRaw) {
+    const wNum = parseInt(weightRaw, 10);
+    state.textBold = /bold/i.test(weightRaw) || (isFinite(wNum) && wNum >= 600);
+  } else {
+    state.textBold = false;
+  }
+
+  const fStyleRaw = getProp('font-style');
+  state.textItalic = /italic|oblique/i.test(fStyleRaw);
+
+  const anchorRaw = getProp('text-anchor').toLowerCase();
+  if (anchorRaw === 'start' || anchorRaw === 'middle' || anchorRaw === 'end') {
+    state.textAlign = anchorRaw;
+  } else {
+    state.textAlign = 'start';
+  }
+
+  const lsRaw = getProp('letter-spacing');
+  const lsNum = lsRaw ? (parseFloat(lsRaw) || 0) : 0;
+
+  const txtFontSel = document.getElementById('txt-font-select');
+  if (txtFontSel) {
+    if (state.textFont && !Array.from(txtFontSel.options).some((o) => o.value === state.textFont)) {
+      const opt = document.createElement('option');
+      opt.value = state.textFont;
+      opt.textContent = state.textFont;
+      txtFontSel.appendChild(opt);
+    }
+    txtFontSel.value = state.textFont;
+  }
+  const txtSizeEl = document.getElementById('txt-size');
+  if (txtSizeEl && document.activeElement !== txtSizeEl) txtSizeEl.value = String(state.textSize);
+  document.getElementById('txt-bold')?.classList.toggle('active', state.textBold);
+  document.getElementById('txt-italic')?.classList.toggle('active', state.textItalic);
+  document.querySelectorAll('#txt-align-group button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.talign === state.textAlign);
+  });
+  const txtLS = document.getElementById('txt-letter-spacing');
+  const txtLSVal = document.getElementById('txt-letter-spacing-val');
+  if (txtLS && document.activeElement !== txtLS) txtLS.value = String(lsNum);
+  if (txtLSVal) txtLSVal.textContent = String(lsNum);
+}
+
 // Fast selection-only refresh: skips full listObjects() & skips rebuilding #obj-list DOM!
 export async function refreshSelection(actions, hooks = _gradHooks) {
   if (hooks) _gradHooks = hooks;
@@ -2231,10 +2308,13 @@ export async function refreshSelection(actions, hooks = _gradHooks) {
   });
 
   const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
-  if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
-    const txtAreaEl = document.getElementById('txt-content-area');
-    if (txtAreaEl && document.activeElement !== txtAreaEl) {
-      txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+  if (primaryObj && primaryObj.isText) {
+    syncTextControlsFromStyle(state.activeStyle);
+    if (state.activeDialog === 'text') {
+      const txtAreaEl = document.getElementById('txt-content-area');
+      if (txtAreaEl && document.activeElement !== txtAreaEl) {
+        txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+      }
     }
   }
 

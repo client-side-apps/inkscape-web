@@ -91,10 +91,15 @@ export function initCanvas(actions) {
   const d2sX = (dx) => state.panX + dx * state.zoom;
   const d2sY = (dy) => state.panY + dy * state.zoom;
 
+  let dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  let cssW = 1;
+  let cssH = 1;
+  const pickAtCss = (sx, sy) => state.engine.call('pickAt', sx * dpr, sy * dpr, state.panX * dpr, state.panY * dpr, state.zoom * dpr);
+
   // Offscreen cached frame canvas for 120fps GPU pan/zoom/pinch & half-res interactive upscaling
   const frameCanvas = document.createElement('canvas');
   const frameCtx = frameCanvas.getContext('2d');
-  let frameCam = { panX: 0, panY: 0, zoom: 1, w: 0, h: 0, valid: false };
+  let frameCam = { panX: 0, panY: 0, zoom: 1, w: 0, h: 0, dpr: 1, valid: false };
   let sharpRenderTimer = null;
 
   // Synchronous 0.05ms JS Smart Snapping (zero Worker round-trip during drag!)
@@ -191,15 +196,19 @@ export function initCanvas(actions) {
 
   function resizeCanvases() {
     const rect = viewportEl.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
+    dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    cssW = Math.max(1, Math.floor(rect.width));
+    cssH = Math.max(1, Math.floor(rect.height));
+    const bw = Math.round(cssW * dpr);
+    const bh = Math.round(cssH * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
     }
     if (state.showRulers) {
-      if (rulerH.width !== w || rulerH.height !== 20) { rulerH.width = w; rulerH.height = 20; }
-      if (rulerV.width !== 20 || rulerV.height !== h) { rulerV.width = 20; rulerV.height = h; }
+      const rH = Math.round(20 * dpr);
+      if (rulerH.width !== bw || rulerH.height !== rH) { rulerH.width = bw; rulerH.height = rH; }
+      if (rulerV.width !== rH || rulerV.height !== bh) { rulerV.width = rH; rulerV.height = bh; }
     }
   }
 
@@ -213,7 +222,9 @@ export function initCanvas(actions) {
     const minor = major / 5;
 
     const hctx = rulerH.getContext('2d');
-    const hw = rulerH.width;
+    const hw = cssW;
+    hctx.save();
+    hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     hctx.fillStyle = '#222222';
     hctx.fillRect(0, 0, hw, 20);
     hctx.strokeStyle = '#555555';
@@ -237,9 +248,12 @@ export function initCanvas(actions) {
       hctx.lineTo(cursorScreen.x + 0.5, 20);
       hctx.stroke();
     }
+    hctx.restore();
 
     const vctx = rulerV.getContext('2d');
-    const vh = rulerV.height;
+    const vh = cssH;
+    vctx.save();
+    vctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     vctx.fillStyle = '#222222';
     vctx.fillRect(0, 0, 20, vh);
     vctx.strokeStyle = '#555555';
@@ -269,6 +283,7 @@ export function initCanvas(actions) {
       vctx.lineTo(20, cursorScreen.y + 0.5);
       vctx.stroke();
     }
+    vctx.restore();
   }
 
   function getSelectionUnionBBox() {
@@ -429,6 +444,7 @@ export function initCanvas(actions) {
 
   function drawOverlays() {
     ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 1. Optional Page Grid
     if (state.showGrid) {
@@ -467,11 +483,11 @@ export function initCanvas(actions) {
       if (g.horizontal) {
         const sy = Math.round(d2sY(g.y)) + 0.5;
         ctx.moveTo(0, sy);
-        ctx.lineTo(canvas.width, sy);
+        ctx.lineTo(cssW, sy);
       } else {
         const sx = Math.round(d2sX(g.x)) + 0.5;
         ctx.moveTo(sx, 0);
-        ctx.lineTo(sx, canvas.height);
+        ctx.lineTo(sx, cssH);
       }
       ctx.stroke();
       ctx.setLineDash([]);
@@ -484,11 +500,11 @@ export function initCanvas(actions) {
       if (drag.horizontal) {
         const sy = Math.round(d2sY(drag.docPos)) + 0.5;
         ctx.moveTo(0, sy);
-        ctx.lineTo(canvas.width, sy);
+        ctx.lineTo(cssW, sy);
       } else {
         const sx = Math.round(d2sX(drag.docPos)) + 0.5;
         ctx.moveTo(sx, 0);
-        ctx.lineTo(sx, canvas.height);
+        ctx.lineTo(sx, cssH);
       }
       ctx.stroke();
       ctx.setLineDash([]);
@@ -915,11 +931,11 @@ export function initCanvas(actions) {
       ctx.setLineDash([4, 3]);
       if (sn.hasAlignX) {
         const ax = Math.round(d2sX(sn.alignX)) + 0.5;
-        ctx.beginPath(); ctx.moveTo(ax, 0); ctx.lineTo(ax, canvas.height); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(ax, 0); ctx.lineTo(ax, cssH); ctx.stroke();
       }
       if (sn.hasAlignY) {
         const ay = Math.round(d2sY(sn.alignY)) + 0.5;
-        ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(canvas.width, ay); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(cssW, ay); ctx.stroke();
       }
       ctx.setLineDash([]);
 
@@ -1031,8 +1047,9 @@ export function initCanvas(actions) {
       return;
     }
     ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#25272c';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, cssW, cssH);
     const scale = state.zoom / frameCam.zoom;
     const tx = state.panX - frameCam.panX * scale;
     const ty = state.panY - frameCam.panY * scale;
@@ -1064,14 +1081,20 @@ export function initCanvas(actions) {
         Math.abs(frameCam.panY - state.panY) < 0.01 &&
         Math.abs(frameCam.zoom - state.zoom) < 1e-5;
       if (sameCam) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.imageSmoothingEnabled = frameCanvas.width !== canvas.width;
         ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
       } else {
         paintGpuCameraPreview();
         return;
       }
     } else if (state.lastFrameImageData && state.lastFrameW === canvas.width && state.lastFrameH === canvas.height) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.putImageData(state.lastFrameImageData, 0, 0);
+      ctx.restore();
     }
     drawOverlays();
     drawRulers();
@@ -1084,14 +1107,27 @@ export function initCanvas(actions) {
       sharpRenderTimer = null;
     }
     resizeCanvases();
+    const curDpr = dpr;
+    const curCssW = cssW;
+    const curCssH = cssH;
     const w = canvas.width;
     const h = canvas.height;
-    const sc = Math.max(0.25, Math.min(1.0, renderScale));
+    const sc = renderScale < 1.0
+      ? Math.max(0.25, Math.min(1.0, renderScale / curDpr))
+      : 1.0;
     const canDirty = Boolean(sc === 1.0 && dirtyRect && state.lastFrameImageData && state.lastFrameW === w && state.lastFrameH === h && frameCanvas.width === w && frameCanvas.height === h);
+    const bDirty = canDirty ? {
+      x: Math.floor(dirtyRect.x * curDpr),
+      y: Math.floor(dirtyRect.y * curDpr),
+      w: Math.ceil(dirtyRect.w * curDpr),
+      h: Math.ceil(dirtyRect.h * curDpr),
+    } : null;
 
-    state.engine.scheduleRender(w, h, state.panX, state.panY, state.zoom, state.checkerboard, (frame) => {
+    state.engine.scheduleRender(w, h, state.panX * curDpr, state.panY * curDpr, state.zoom * curDpr, state.checkerboard, (frame) => {
       const rgba = new Uint8ClampedArray(frame.rgba);
       if (frame.fullW === canvas.width && frame.fullH === canvas.height) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
         if (frame.renderScale < 1.0) {
           // Half-res interactive frame: upload tiny surface to offscreen canvas & GPU-upscale
           if (frameCanvas.width !== frame.surfW || frameCanvas.height !== frame.surfH) {
@@ -1099,7 +1135,7 @@ export function initCanvas(actions) {
             frameCanvas.height = frame.surfH;
           }
           frameCtx.putImageData(new ImageData(rgba, frame.surfW, frame.surfH), 0, 0);
-          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          frameCam = { panX: frame.panX / curDpr, panY: frame.panY / curDpr, zoom: frame.zoom / curDpr, w: curCssW, h: curCssH, dpr: curDpr, valid: true };
           ctx.imageSmoothingEnabled = true;
           ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height);
           // Recycle half-res buffer immediately back to Worker (zero-GC!)
@@ -1118,7 +1154,7 @@ export function initCanvas(actions) {
             frameCanvas.height = frame.fullH;
           }
           frameCtx.putImageData(new ImageData(rgba, frame.w, frame.h), frame.x, frame.y);
-          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          frameCam = { panX: frame.panX / curDpr, panY: frame.panY / curDpr, zoom: frame.zoom / curDpr, w: curCssW, h: curCssH, dpr: curDpr, valid: true };
           ctx.drawImage(frameCanvas, 0, 0);
           state.engine.recycleBuffer(frame.rgba);
         } else {
@@ -1133,10 +1169,11 @@ export function initCanvas(actions) {
             frameCanvas.height = frame.fullH;
           }
           frameCtx.putImageData(state.lastFrameImageData, 0, 0);
-          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          frameCam = { panX: frame.panX / curDpr, panY: frame.panY / curDpr, zoom: frame.zoom / curDpr, w: curCssW, h: curCssH, dpr: curDpr, valid: true };
           ctx.drawImage(frameCanvas, 0, 0);
           if (oldBuf && oldBuf !== frame.rgba) state.engine.recycleBuffer(oldBuf);
         }
+        ctx.restore();
       } else {
         state.engine.recycleBuffer(frame.rgba);
       }
@@ -1144,13 +1181,13 @@ export function initCanvas(actions) {
       drawOverlays();
       drawRulers();
 
-      const tag = frame.renderScale < 1.0 ? ' ½×' : (frame.isDirty ? ' ⚡' : '');
+      const tag = frame.renderScale < 1.0 ? ' ½×' : (frame.isDirty ? ' ⚡' : (curDpr > 1 ? ` @${curDpr}×` : ''));
       document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms${tag}`;
       const zSel = document.getElementById('status-zoom-select');
       const pct = Math.round(state.zoom * 100);
       const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
       if (match) zSel.value = match.value;
-    }, canDirty ? dirtyRect : null, sc);
+    }, bDirty, sc);
   }
 
   function fitPage() {
@@ -1158,9 +1195,9 @@ export function initCanvas(actions) {
     const dw = state.docWidth || 800;
     const dh = state.docHeight || 600;
     const pad = 42;
-    state.zoom = Math.max(0.1, Math.min((canvas.width - pad * 2) / dw, (canvas.height - pad * 2) / dh, 2.0));
-    state.panX = Math.round((canvas.width - dw * state.zoom) / 2);
-    state.panY = Math.round((canvas.height - dh * state.zoom) / 2);
+    state.zoom = Math.max(0.1, Math.min((cssW - pad * 2) / dw, (cssH - pad * 2) / dh, 2.0));
+    state.panX = Math.round((cssW - dw * state.zoom) / 2);
+    state.panY = Math.round((cssH - dh * state.zoom) / 2);
     render();
   }
 
@@ -1256,14 +1293,36 @@ export function initCanvas(actions) {
 
   let inlineLiveTimer = null;
 
+  function positionInlineTextBox(sx, sy) {
+    const vpRect = viewportEl.getBoundingClientRect();
+    const vw = viewportEl.clientWidth || cssW || 800;
+    let vh = viewportEl.clientHeight || cssH || 600;
+    // On mobile, clamp inside visualViewport so the soft keyboard never covers the inline text editor
+    if (window.visualViewport) {
+      const vvBottom = window.visualViewport.offsetTop + window.visualViewport.height;
+      const visibleVpH = Math.floor(vvBottom - vpRect.top);
+      if (visibleVpH > 110 && visibleVpH < vh) vh = visibleVpH;
+    }
+    const boxW = Math.min(300, Math.max(180, vw - 16));
+    inlineBox.style.left = `${Math.max(8, Math.min(vw - boxW - 8, sx))}px`;
+    inlineBox.style.top = `${Math.max(8, Math.min(vh - 88, sy - 18))}px`;
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', () => {
+      if (!inlineTextTarget) return;
+      positionInlineTextBox(d2sX(inlineTextTarget.x), d2sY(inlineTextTarget.y) + 10);
+    });
+  }
+
   async function openInlineTextEditor(opts) {
     if (inlineTextTarget) await commitInlineText();
     const { mode, id = null, sx, sy, x, y, initialText = '' } = opts;
-    const vw = viewportEl.clientWidth || canvas.clientWidth || 800;
-    const vh = viewportEl.clientHeight || canvas.clientHeight || 600;
-    const boxW = Math.min(280, Math.max(180, vw - 16));
-    inlineBox.style.left = `${Math.max(8, Math.min(vw - boxW - 8, sx))}px`;
-    inlineBox.style.top = `${Math.max(8, Math.min(vh - 86, sy - 18))}px`;
+    positionInlineTextBox(sx, sy);
+    inlineInput.style.fontFamily = state.textFont ? `'${state.textFont}', system-ui, sans-serif` : '';
+    inlineInput.style.fontWeight = state.textBold ? '700' : '400';
+    inlineInput.style.fontStyle = state.textItalic ? 'italic' : 'normal';
+    inlineInput.style.textAlign = state.textAlign === 'middle' ? 'center' : (state.textAlign === 'end' ? 'right' : 'left');
     inlineBox.classList.remove('hidden');
     inlineTextTarget = { mode, id, x, y, origText: initialText };
     inlineInput.value = initialText;
@@ -1410,7 +1469,7 @@ export function initCanvas(actions) {
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const prop = e.shiftKey ? 'stroke' : 'fill';
-      const hitId = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      const hitId = await pickAtCss(sx, sy);
       if (hitId) {
         await state.engine.call('setStyleProperty', hitId, prop, droppedHex);
         state.selectedIds = [hitId];
@@ -1684,13 +1743,13 @@ export function initCanvas(actions) {
     // Paint Bucket / Flood Fill -> Potrace Vector Path (U)
     if (state.tool === 'bucket') {
       if (!state.lastFrameRgba) return;
-      const fillRes = floodFillToMask(state.lastFrameRgba, state.lastFrameW, state.lastFrameH, sx, sy, state.bucketTolerance);
+      const fillRes = floodFillToMask(state.lastFrameRgba, state.lastFrameW, state.lastFrameH, Math.floor(sx * dpr), Math.floor(sy * dpr), state.bucketTolerance);
       if (!fillRes) {
         state.setStatus('Paint Bucket: enclosed region too small or out of bounds.');
         return;
       }
-      const docX = s2dX(fillRes.x), docY = s2dY(fillRes.y);
-      const docW = fillRes.w / state.zoom, docH = fillRes.h / state.zoom;
+      const docX = s2dX(fillRes.x / dpr), docY = s2dY(fillRes.y / dpr);
+      const docW = fillRes.w / (state.zoom * dpr), docH = fillRes.h / (state.zoom * dpr);
       state.setStatus('Vectorizing flood-filled region via C++ Potrace…');
       const id = await state.engine.callTransfer(
         'traceBitmap',
@@ -1709,7 +1768,7 @@ export function initCanvas(actions) {
 
     // Diagram Connector Tool (O)
     if (state.tool === 'connector') {
-      const hit = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      const hit = await pickAtCss(sx, sy);
       if (!hit) { state.connectorStartId = null; redrawOverlays(); return; }
       if (!state.connectorStartId) {
         state.connectorStartId = hit;
@@ -1743,8 +1802,8 @@ export function initCanvas(actions) {
 
     if (state.tool === 'dropper') {
       if (state.lastFrameRgba) {
-        const px = Math.max(0, Math.min(state.lastFrameW - 1, Math.floor(sx)));
-        const py = Math.max(0, Math.min(state.lastFrameH - 1, Math.floor(sy)));
+        const px = Math.max(0, Math.min(state.lastFrameW - 1, Math.floor(sx * dpr)));
+        const py = Math.max(0, Math.min(state.lastFrameH - 1, Math.floor(sy * dpr)));
         const idx = (py * state.lastFrameW + px) * 4;
         const hex = '#' + [state.lastFrameRgba[idx], state.lastFrameRgba[idx + 1], state.lastFrameRgba[idx + 2]]
           .map((c) => c.toString(16).padStart(2, '0')).join('');
@@ -1849,7 +1908,7 @@ export function initCanvas(actions) {
     // Gradient Tool (G)
     if (state.tool === 'gradient') {
       // Click to select object or drag to create a fresh linear gradient on it
-      let picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      let picked = await pickAtCss(sx, sy);
       // If user clicked inside a <text> bbox that sits ABOVE what pickAt hit (e.g. clicking inside/between letters over a backdrop), prefer the text!
       const textUnder = findTextAtDocPoint(rawDx, rawDy);
       if (textUnder) {
@@ -1860,14 +1919,16 @@ export function initCanvas(actions) {
       if (picked) {
         state.selectedIds = [picked];
         state.rotationPivot = null;
-        drag = { kind: 'grad-new', targetId: picked, dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy, moved: false };
+        if (activePointerId === e.pointerId) {
+          drag = { kind: 'grad-new', targetId: picked, dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy, moved: false };
+        }
         await state.refreshUI();
         redrawOverlays();
       }
       return;
     }
 
-    const snapped = await smartSnap(rawDx, rawDy, []);
+    const snapped = smartSnap(rawDx, rawDy, []);
     const dx = snapped.x, dy = snapped.y;
 
     if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'star' || state.tool === 'spiral') {
@@ -1940,7 +2001,7 @@ export function initCanvas(actions) {
           return;
         }
       }
-      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      const picked = await pickAtCss(sx, sy);
       if (picked && picked !== state.nodeEditId) {
         state.selectedIds = [picked];
         state.nodeEditId = picked;
@@ -1952,7 +2013,9 @@ export function initCanvas(actions) {
       } else {
         // Marquee multi-node selection
         if (!e.shiftKey) state.selectedNodes = new Set();
-        drag = { kind: 'node-marquee', startX: sx, startY: sy, curX: sx, curY: sy };
+        if (activePointerId === e.pointerId) {
+          drag = { kind: 'node-marquee', startX: sx, startY: sy, curX: sx, curY: sy };
+        }
         redrawOverlays();
       }
       return;
@@ -2028,7 +2091,7 @@ export function initCanvas(actions) {
         }
       }
 
-      let picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      let picked = await pickAtCss(sx, sy);
       // If user clicked inside a <text> bbox that sits ABOVE what pickAt hit (e.g. clicking inside/between letters over a backdrop), prefer the text!
       const textUnder = findTextAtDocPoint(rawDx, rawDy);
       if (textUnder) {
@@ -2155,7 +2218,7 @@ export function initCanvas(actions) {
           needsOverlay = true;
         }
       } else if (state.tool === 'pen' && state.penPoints.length > 0) {
-        const sn = await smartSnap(rawDx, rawDy, []);
+        const sn = smartSnap(rawDx, rawDy, []);
         state.penCursor = { x: sn.x, y: sn.y };
         needsOverlay = true;
       }
@@ -2198,7 +2261,7 @@ export function initCanvas(actions) {
       drag.curY = sy;
       redrawOverlays();
     } else if (drag.kind === 'move') {
-      const sn = await smartSnap(rawDx, rawDy, drag.ids);
+      const sn = smartSnap(rawDx, rawDy, drag.ids);
       const mx = sn.x - drag.lastDocX;
       const my = sn.y - drag.lastDocY;
       if (Math.abs(mx) > 0.25 || Math.abs(my) > 0.25) {
@@ -2230,7 +2293,7 @@ export function initCanvas(actions) {
       const b = drag.curBBox;
       if (!b) return;
       const h = drag.handle;
-      const sn = await smartSnap(rawDx, rawDy, state.selectedIds);
+      const sn = smartSnap(rawDx, rawDy, state.selectedIds);
       let scaleX = 1, scaleY = 1;
       if (h.id.includes('e')) scaleX = Math.max(0.05, (sn.x - h.ax) / Math.max(1, b.width));
       if (h.id.includes('w')) scaleX = Math.max(0.05, (h.ax - sn.x) / Math.max(1, b.width));
@@ -2352,7 +2415,7 @@ export function initCanvas(actions) {
       }
       render(null, 0.5);
     } else if (drag.kind === 'node-drag') {
-      const sn = await smartSnap(rawDx, rawDy, state.nodeEditId ? [state.nodeEditId] : []);
+      const sn = smartSnap(rawDx, rawDy, state.nodeEditId ? [state.nodeEditId] : []);
       if (drag.part === 'anchor') {
         const ddx = sn.x - drag.lastDocX;
         const ddy = sn.y - drag.lastDocY;
@@ -2420,12 +2483,12 @@ export function initCanvas(actions) {
       drag.moved = true;
       redrawOverlays();
     } else if (drag.kind === 'pen-handle') {
-      const sn = await smartSnap(rawDx, rawDy, []);
+      const sn = smartSnap(rawDx, rawDy, []);
       drag.pt.outX = sn.x; drag.pt.outY = sn.y;
       drag.pt.inX = 2 * drag.pt.x - sn.x; drag.pt.inY = 2 * drag.pt.y - sn.y;
       redrawOverlays();
     } else if (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse' || drag.kind === 'draw-star' || drag.kind === 'draw-spiral' || drag.kind === 'draw-page') {
-      const sn = await smartSnap(rawDx, rawDy, []);
+      const sn = smartSnap(rawDx, rawDy, []);
       let tx = sn.x, ty = sn.y;
       if (e.shiftKey && (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse')) {
         const side = Math.max(Math.abs(tx - drag.dx0), Math.abs(ty - drag.dy0));
@@ -2497,6 +2560,7 @@ export function initCanvas(actions) {
   });
 
   canvas.addEventListener('pointercancel', (e) => {
+    if (activePointerId === e.pointerId) activePointerId = null;
     clearLongPress();
     if (e.pointerType === 'touch') {
       activeTouches.delete(e.pointerId);

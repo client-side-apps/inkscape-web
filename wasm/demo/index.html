@@ -189,6 +189,7 @@
       <button class="menu-trigger">Help</button>
       <div class="menu-dropdown">
         <button data-act="open-about">About Inkweb…</button>
+        <button data-act="open-shortcuts">Keyboard Shortcuts &amp; Gestures…</button>
         <button data-act="open-cmd-palette">Command Palette <kbd>?</kbd></button>
         <div class="menu-sep"></div>
         <a class="menu-link" href="https://github.com/client-side-apps/inkscape-web" target="_blank" rel="noopener noreferrer">Inkweb Source (GitHub) ↗</a>
@@ -1009,6 +1010,61 @@
         <button class="primary" id="btn-about-ok">Close</button>
       </div>
     </div>
+  </div>
+
+  <!-- Keyboard Shortcuts & Touch Gestures Cheatsheet Modal -->
+  <div class="about-backdrop hidden" id="shortcuts-backdrop" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div class="about-modal shortcuts-modal">
+      <div class="about-header">
+        <div class="about-title-wrap">
+          <h2 id="shortcuts-title">Keyboard Shortcuts &amp; Touch Gestures</h2>
+          <p class="about-sub">Quick reference for desktop &amp; mobile workflows</p>
+        </div>
+        <button class="about-close" id="btn-shortcuts-close" title="Close">✕</button>
+      </div>
+      <div class="about-body shortcuts-grid">
+        <div class="sc-col">
+          <h4>Tools</h4>
+          <div class="sc-row"><span>Select / Transform</span><span class="sc-keys"><kbd>S</kbd></span></div>
+          <div class="sc-row"><span>Node / Curve Editor</span><span class="sc-keys"><kbd>N</kbd></span></div>
+          <div class="sc-row"><span>Shape Builder</span><span class="sc-keys"><kbd>Shift+B</kbd></span></div>
+          <div class="sc-row"><span>Rectangle / Ellipse</span><span class="sc-keys"><kbd>R</kbd> / <kbd>E</kbd></span></div>
+          <div class="sc-row"><span>Star / Spiral</span><span class="sc-keys"><kbd>*</kbd> / <kbd>I</kbd></span></div>
+          <div class="sc-row"><span>Bezier Pen / Pencil</span><span class="sc-keys"><kbd>B</kbd> / <kbd>P</kbd></span></div>
+          <div class="sc-row"><span>Calligraphy / Eraser</span><span class="sc-keys"><kbd>C</kbd> / <kbd>X</kbd></span></div>
+          <div class="sc-row"><span>Text / Gradient</span><span class="sc-keys"><kbd>T</kbd> / <kbd>G</kbd></span></div>
+          <div class="sc-row"><span>Bucket / Eyedropper</span><span class="sc-keys"><kbd>U</kbd> / <kbd>D</kbd></span></div>
+          <div class="sc-row"><span>Hold Pan Hand</span><span class="sc-keys"><kbd>Space</kbd></span></div>
+        </div>
+        <div class="sc-col">
+          <h4>Editing &amp; View</h4>
+          <div class="sc-row"><span>Undo / Redo</span><span class="sc-keys"><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></span></div>
+          <div class="sc-row"><span>Copy / Paste (SVG, Img, Text)</span><span class="sc-keys"><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></span></div>
+          <div class="sc-row"><span>Duplicate / Group</span><span class="sc-keys"><kbd>Ctrl+D</kbd> / <kbd>Ctrl+G</kbd></span></div>
+          <div class="sc-row"><span>Edit Text / Enter Group</span><span class="sc-keys"><kbd>Double-Click</kbd></span></div>
+          <div class="sc-row"><span>Boolean Union / Diff</span><span class="sc-keys"><kbd>Ctrl++</kbd> / <kbd>Ctrl+-</kbd></span></div>
+          <div class="sc-row"><span>Raise / Lower</span><span class="sc-keys"><kbd>PgUp</kbd> / <kbd>PgDn</kbd></span></div>
+          <div class="sc-row"><span>Zoom Fit / 100%</span><span class="sc-keys"><kbd>5</kbd> / <kbd>1</kbd></span></div>
+          <div class="sc-row"><span>Grid / Smart Snap</span><span class="sc-keys"><kbd>#</kbd> / <kbd>%</kbd></span></div>
+          <div class="sc-row"><span>Command Palette</span><span class="sc-keys"><kbd>?</kbd></span></div>
+          <h4>Touch Gestures</h4>
+          <div class="sc-row"><span>Pinch Zoom &amp; Pan</span><span class="sc-keys"><kbd>2 Fingers</kbd></span></div>
+          <div class="sc-row"><span>Undo / Redo</span><span class="sc-keys"><kbd>2-Tap</kbd> / <kbd>3-Tap</kbd></span></div>
+          <div class="sc-row"><span>Context Menu</span><span class="sc-keys"><kbd>Long-Press</kbd></span></div>
+        </div>
+      </div>
+      <div class="about-footer">
+        <span class="about-sub">Press <kbd>?</kbd> anytime to search all commands</span>
+        <button class="primary" id="btn-shortcuts-ok">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Service Worker Update Ready Toast -->
+  <div class="sw-update-toast hidden" id="sw-update-toast" role="status">
+    <span>A newer version of Inkweb is ready.</span>
+    <button class="primary" id="btn-sw-reload">Reload</button>
+    <button id="btn-sw-dismiss" title="Dismiss">✕</button>
   </div>
 
   <!-- Status Bar Paint Quick Menu (Right-click Fill / Stroke in Status Bar) -->

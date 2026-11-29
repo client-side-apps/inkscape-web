@@ -10,9 +10,30 @@ import { initCanvas } from './js/canvas.js';
 const loadingEl = document.getElementById('loading-overlay');
 const loadingText = document.getElementById('loading-text');
 
-// Register Offline PWA Service Worker
+// Register Offline PWA Service Worker + Update-Ready Toast (avoids stale JS/WASM cache mismatch!)
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  const showSwUpdateToast = () => {
+    const toast = document.getElementById('sw-update-toast');
+    if (!toast) return;
+    toast.classList.remove('hidden');
+    document.getElementById('btn-sw-reload')?.addEventListener('click', () => window.location.reload(), { once: true });
+    document.getElementById('btn-sw-dismiss')?.addEventListener('click', () => toast.classList.add('hidden'), { once: true });
+  };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) showSwUpdateToast();
+  });
+  navigator.serviceWorker.register('./sw.js').then((reg) => {
+    reg.addEventListener('updatefound', () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          showSwUpdateToast();
+        }
+      });
+    });
+  }).catch(() => {});
 }
 
 async function boot() {

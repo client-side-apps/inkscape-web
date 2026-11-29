@@ -61,9 +61,11 @@ export function buildActions() {
     if (!state.engine) return;
     state.setStatus(`Rendering PNG at ${dpi} DPI in SIMD Web Worker…`);
     const buf = await state.engine.exportBinary('exportPng', dpi);
-    downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
+    downloadBlob(new Blob([buf], { type: 'image/png' }), `inkweb-${dpi}dpi.png`);
     state.setStatus(`Exported PNG at ${dpi} DPI (${(buf.byteLength / 1024).toFixed(1)} KB).`);
   };
+
+  let lastInternalCopyText = '';
 
   const copySelection = async () => {
     if (!state.engine || !state.selectedIds.length) return false;
@@ -74,26 +76,161 @@ export function buildActions() {
     }
     state.clipboardXml = xmls;
     state.clipboardStyle = await state.engine.call('getObjectStyle', state.selectedIds[0]);
+    lastInternalCopyText = xmls.join('\n');
+    // Best-effort sync to system clipboard so users can copy/paste between tabs or external SVG editors
+    if (lastInternalCopyText && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(lastInternalCopyText).catch(() => {});
+    }
     state.setStatus(`Copied ${xmls.length} object(s) to clipboard.`);
     return xmls.length > 0;
   };
 
-  const pasteSelection = async (dx, dy, label) => {
-    if (!state.engine || !state.clipboardXml.length) {
-      state.setStatus('Clipboard is empty (Copy an object with Ctrl+C first).');
-      return;
+  const wrapSvgForPaste = (elMarkup) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:xlink="http://www.w3.org/1999/xlink">${elMarkup}</svg>`;
+
+  const pasteExternalSvgOrText = async (rawText, dx = 20, dy = 20) => {
+    if (!state.engine || !rawText || !rawText.trim()) return false;
+    const trimmed = rawText.trim();
+    // Full <svg> document pasted from another app/tab -> extract drawable child elements
+    if (/^<\?xml|^<svg[\s>]/i.test(trimmed)) {
+      try {
+        const parsed = new DOMParser().parseFromString(trimmed, 'image/svg+xml');
+        const svgEl = parsed.querySelector('svg');
+        if (svgEl) {
+          const ser = new XMLSerializer();
+          const created = [];
+          for (const ch of Array.from(svgEl.children)) {
+            const tag = ch.tagName.toLowerCase();
+            if (tag === 'defs' || tag === 'title' || tag === 'desc' || tag === 'metadata' || tag.includes('namedview')) continue;
+            const nid = await state.engine.call('pasteXml', wrapSvgForPaste(ser.serializeToString(ch)), dx, dy);
+            if (nid) created.push(nid);
+          }
+          if (created.length) {
+            state.selectedIds = created;
+            state.recordHistory('Paste SVG');
+            await state.refreshUI();
+            state.render();
+            state.setStatus(`Pasted ${created.length} SVG object(s) from clipboard.`);
+            return true;
+          }
+        }
+      } catch {}
     }
-    const created = [];
-    for (const xml of state.clipboardXml) {
-      const nid = await state.engine.call('pasteXml', xml, dx, dy);
-      if (nid) created.push(nid);
+    // Single SVG element snippet (<path .../>, <rect .../>, <g ...>, <text ...>, etc.)
+    if (/^<(?:svg:)?(?:path|rect|circle|ellipse|polygon|polyline|line|text|g|use|image)\b/i.test(trimmed)) {
+      const nid = await state.engine.call('pasteXml', wrapSvgForPaste(trimmed), dx, dy);
+      if (nid) {
+        state.selectedIds = [nid];
+        state.recordHistory('Paste SVG');
+        await state.refreshUI();
+        state.render();
+        state.setStatus(`Pasted SVG element #${nid} from clipboard.`);
+        return true;
+      }
     }
-    if (created.length) {
-      state.selectedIds = created;
-      state.recordHistory(label);
+    // Plain text -> create a new <text> object at viewport center!
+    const vp = document.getElementById('viewport');
+    const docX = vp ? (vp.clientWidth * 0.35 - state.panX) / state.zoom : 80;
+    const docY = vp ? (vp.clientHeight * 0.45 - state.panY) / state.zoom : 120;
+    const id = await state.engine.call('addText', docX, docY, trimmed.slice(0, 2000), state.textSize, state.textFont, state.defaultFill);
+    if (id) {
+      state.selectedIds = [id];
+      state.recordHistory('Paste text');
       await state.refreshUI();
       state.render();
-      state.setStatus(`${label}: ${created.length} object(s).`);
+      state.setStatus(`Pasted text from clipboard as #${id}.`);
+      return true;
+    }
+    return false;
+  };
+
+  const pasteImageBlob = async (blob) => {
+    if (!state.engine || !blob) return false;
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUri = reader.result;
+        const img = new Image();
+        img.onload = async () => {
+          const maxDim = 380;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.round(img.width * scale);
+          const h = Math.round(img.height * scale);
+          const vp = document.getElementById('viewport');
+          const cx = vp ? (vp.clientWidth / 2 - state.panX) / state.zoom : (state.docWidth / 2);
+          const cy = vp ? (vp.clientHeight / 2 - state.panY) / state.zoom : (state.docHeight / 2);
+          const id = await state.engine.call('addImage', dataUri, cx - w / 2, cy - h / 2, w, h);
+          if (id) {
+            state.selectedIds = [id];
+            state.recordHistory('Paste image');
+            await state.refreshUI();
+            state.render();
+            if (typeof state.loadTraceImageFromDataUrl === 'function') {
+              state.loadTraceImageFromDataUrl(dataUri);
+            }
+            state.setStatus(`Pasted image (${img.width}×${img.height}) from clipboard as #${id}.`);
+            resolve(true);
+          } else {
+            resolve(false);
+          }
+        };
+        img.onerror = () => resolve(false);
+        img.src = dataUri;
+      };
+      reader.onerror = () => resolve(false);
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  const pasteSelection = async (dx, dy, label) => {
+    if (!state.engine) return;
+    if (state.clipboardXml.length) {
+      const created = [];
+      for (const xml of state.clipboardXml) {
+        const nid = await state.engine.call('pasteXml', xml, dx, dy);
+        if (nid) created.push(nid);
+      }
+      if (created.length) {
+        state.selectedIds = created;
+        state.recordHistory(label);
+        await state.refreshUI();
+        state.render();
+        state.setStatus(`${label}: ${created.length} object(s).`);
+        return;
+      }
+    }
+    // Fallback to OS clipboard (e.g. clicking Edit -> Paste with external SVG or text)
+    if (navigator.clipboard?.readText) {
+      try {
+        const txt = await navigator.clipboard.readText();
+        if (txt && await pasteExternalSvgOrText(txt, dx, dy)) return;
+      } catch {}
+    }
+    state.setStatus('Clipboard is empty (Copy an object with Ctrl+C or paste an image/SVG/text).');
+  };
+
+  state.handleSystemPaste = async (clipboardData) => {
+    if (!state.engine || !state.engine.ready) return;
+    // 1. Check pasted raster images / screenshots first
+    const items = Array.from(clipboardData?.items || []);
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file && await pasteImageBlob(file)) return;
+      }
+    }
+    // 2. Check text / SVG payload
+    const text = clipboardData?.getData('text/plain') || clipboardData?.getData('image/svg+xml') || '';
+    if (text && text === lastInternalCopyText && state.clipboardXml.length) {
+      await pasteSelection(20, 20, 'Paste');
+      return;
+    }
+    if (text && text.trim()) {
+      if (await pasteExternalSvgOrText(text, 20, 20)) return;
+    }
+    // 3. Fallback to internal Inkweb clipboard
+    if (state.clipboardXml.length) {
+      await pasteSelection(20, 20, 'Paste');
     }
   };
 
@@ -134,7 +271,7 @@ export function buildActions() {
     'export-plain-svg': async () => {
       if (!state.engine) return;
       const svg = await state.engine.call('exportPlainSvg');
-      downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), 'inkscape-plain.svg');
+      downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), 'inkweb-plain.svg');
       state.setStatus(`Exported clean Plain SVG (${(svg.length / 1024).toFixed(1)} KB, stripped inkscape:*).`);
     },
     'export-png-96': () => exportPng(96),
@@ -146,27 +283,27 @@ export function buildActions() {
       }
       const dpi = Number(document.getElementById('export-dpi')?.value) || 96;
       const buf = await state.engine.exportBinary('exportSelectionPng', state.selectedIds.join(','), dpi);
-      downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-selection-${dpi}dpi.png`);
+      downloadBlob(new Blob([buf], { type: 'image/png' }), `inkweb-selection-${dpi}dpi.png`);
       state.setStatus(`Exported Selection PNG (${(buf.byteLength / 1024).toFixed(1)} KB).`);
     },
     'export-pdf': async () => {
       if (!state.engine) return;
       state.setStatus('Generating Multi-Page Vector PDF via Cairo…');
       const buf = await state.engine.exportBinary('exportPdf');
-      downloadBlob(new Blob([buf], { type: 'application/pdf' }), 'inkscape-drawing.pdf');
+      downloadBlob(new Blob([buf], { type: 'application/pdf' }), 'inkweb-drawing.pdf');
       state.setStatus(`Exported Multi-Page PDF (${(buf.byteLength / 1024).toFixed(1)} KB, ${state.pages.length || 1} page(s)).`);
     },
     'export-eps': async () => {
       if (!state.engine) return;
       state.setStatus('Generating Vector EPS via Cairo PostScript surface…');
       const buf = await state.engine.exportBinary('exportEps');
-      downloadBlob(new Blob([buf], { type: 'application/postscript' }), 'inkscape-drawing.eps');
+      downloadBlob(new Blob([buf], { type: 'application/postscript' }), 'inkweb-drawing.eps');
       state.setStatus(`Exported Vector EPS (${(buf.byteLength / 1024).toFixed(1)} KB).`);
     },
     'export-dxf': async () => {
       if (!state.engine) return;
       const dxf = await exportDocumentToDxf(state.engine, state.objects, state.docHeight);
-      downloadBlob(new Blob([dxf], { type: 'application/dxf' }), 'inkscape-drawing.dxf');
+      downloadBlob(new Blob([dxf], { type: 'application/dxf' }), 'inkweb-drawing.dxf');
       state.setStatus(`Exported AutoCAD R12 DXF (${(dxf.length / 1024).toFixed(1)} KB).`);
     },
 
@@ -576,6 +713,9 @@ export function buildActions() {
     'open-about': () => {
       document.getElementById('about-backdrop')?.classList.remove('hidden');
     },
+    'open-shortcuts': () => {
+      document.getElementById('shortcuts-backdrop')?.classList.remove('hidden');
+    },
     'open-cmd-palette': () => {
       document.getElementById('btn-cmd-palette')?.click();
     },
@@ -654,20 +794,38 @@ export function initMenus(actions) {
 
   document.addEventListener('click', closeAllMenus);
 
-  // About Inkweb Modal wiring (Help -> About Inkweb, top-left brand click, Esc to close)
+  // About & Shortcuts Modals wiring (Esc to close)
   const aboutBackdrop = document.getElementById('about-backdrop');
   const closeAbout = () => aboutBackdrop?.classList.add('hidden');
   document.getElementById('btn-about-close')?.addEventListener('click', closeAbout);
   document.getElementById('btn-about-ok')?.addEventListener('click', closeAbout);
   aboutBackdrop?.addEventListener('click', (e) => { if (e.target === aboutBackdrop) closeAbout(); });
+
+  const shortcutsBackdrop = document.getElementById('shortcuts-backdrop');
+  const closeShortcuts = () => shortcutsBackdrop?.classList.add('hidden');
+  document.getElementById('btn-shortcuts-close')?.addEventListener('click', closeShortcuts);
+  document.getElementById('btn-shortcuts-ok')?.addEventListener('click', closeShortcuts);
+  shortcutsBackdrop?.addEventListener('click', (e) => { if (e.target === shortcutsBackdrop) closeShortcuts(); });
+
   document.getElementById('btn-brand-about')?.addEventListener('click', (e) => {
     e.stopPropagation();
     closeAllMenus();
     actions['open-about']();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && aboutBackdrop && !aboutBackdrop.classList.contains('hidden')) {
-      closeAbout();
+    if (e.key === 'Escape') {
+      if (aboutBackdrop && !aboutBackdrop.classList.contains('hidden')) closeAbout();
+      if (shortcutsBackdrop && !shortcutsBackdrop.classList.contains('hidden')) closeShortcuts();
+    }
+  });
+
+  // Native OS Clipboard Paste (supports screenshots/images, external SVGs, cross-tab SVG, and plain text!)
+  window.addEventListener('paste', async (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (typeof state.handleSystemPaste === 'function') {
+      e.preventDefault();
+      await state.handleSystemPaste(e.clipboardData);
     }
   });
 
@@ -800,7 +958,7 @@ export function initMenus(actions) {
       if (k === 'x') { e.preventDefault(); actions.cut(); return; }
       if (k === 'v' && e.shiftKey) { e.preventDefault(); actions['paste-style'](); return; }
       if (k === 'v' && e.altKey) { e.preventDefault(); actions['paste-in-place'](); return; }
-      if (k === 'v') { e.preventDefault(); actions.paste(); return; }
+      if (k === 'v') { return; } // Let native `paste` event fire so OS images, external SVGs & text paste cleanly!
       if (k === 'd') { e.preventDefault(); actions.duplicate(); return; }
       if (k === 'g' && !e.shiftKey) { e.preventDefault(); actions.group(); return; }
       if (k === 'g' && e.shiftKey) { e.preventDefault(); actions.ungroup(); return; }
@@ -964,6 +1122,7 @@ export function initMenus(actions) {
     { label: 'File: Export Multi-Page Vector PDF', cat: 'File', kbd: '', run: () => actions['export-pdf']() },
     { label: 'File: Export Vector EPS (PostScript)', cat: 'File', kbd: '', run: () => actions['export-eps']() },
     { label: 'File: Export AutoCAD DXF', cat: 'File', kbd: '', run: () => actions['export-dxf']() },
+    { label: 'Help: Keyboard Shortcuts & Touch Gestures', cat: 'Help', kbd: '', run: () => actions['open-shortcuts']() },
     { label: 'Help: About Inkweb (Repo & Original Inkscape)', cat: 'Help', kbd: '', run: () => actions['open-about']() },
   ];
 

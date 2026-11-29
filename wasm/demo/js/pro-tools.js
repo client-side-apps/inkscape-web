@@ -357,13 +357,13 @@ export async function openLocalSvgWithFSA() {
 
 export async function saveLocalSvgWithFSA(svgText, forceSaveAs = false) {
   if (!('showSaveFilePicker' in window)) {
-    downloadBlob(new Blob([svgText], { type: 'image/svg+xml' }), 'inkscape-drawing.svg');
+    downloadBlob(new Blob([svgText], { type: 'image/svg+xml' }), 'inkweb-drawing.svg');
     return { mode: 'download' };
   }
   try {
     if (!currentFileHandle || forceSaveAs) {
       currentFileHandle = await window.showSaveFilePicker({
-        suggestedName: 'inkscape-drawing.svg',
+        suggestedName: 'inkweb-drawing.svg',
         types: [{ description: 'SVG Vector Graphic', accept: { 'image/svg+xml': ['.svg'] } }],
       });
     }
@@ -373,7 +373,7 @@ export async function saveLocalSvgWithFSA(svgText, forceSaveAs = false) {
     return { mode: 'fsa', name: currentFileHandle.name };
   } catch (err) {
     if (err?.name === 'AbortError') return { aborted: true };
-    downloadBlob(new Blob([svgText], { type: 'image/svg+xml' }), 'inkscape-drawing.svg');
+    downloadBlob(new Blob([svgText], { type: 'image/svg+xml' }), 'inkweb-drawing.svg');
     return { mode: 'download' };
   }
 }
