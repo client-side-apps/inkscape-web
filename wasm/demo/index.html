@@ -3,8 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Inkscape web</title>
+  <title>Inkweb</title>
+  <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="./favicon-32x32.png" type="image/png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <meta name="theme-color" content="#242424" />
   <link rel="stylesheet" href="./style.css" />
@@ -12,12 +15,9 @@
 <body>
   <!-- 1. Classic Desktop Menubar -->
   <nav class="menubar" id="menubar" role="menubar">
-    <div class="brand-mark" title="Inkscape web">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
-        <path d="M12 2L2 14.5c-.7.9-.3 2.2.8 2.5l4.7 1.3-1.5 2.2c-.5.8.1 1.8 1 1.8h10c.9 0 1.5-1 1-1.8l-1.5-2.2 4.7-1.3c1.1-.3 1.5-1.6.8-2.5L12 2z" fill="#e2e8f0"/>
-        <path d="M12 4.6L7.5 10.5l2.5 1.2L12 9.5l2 2.2 2.5-1.2L12 4.6z" fill="#1e1e1e"/>
-      </svg>
-      <span>Inkscape web</span>
+    <div class="brand-mark" title="Inkweb — Unofficial WebAssembly build powered by Inkscape (GPLv2+)">
+      <img src="./icon.svg" width="17" height="17" alt="Inkweb" style="display:block;border-radius:3px;" />
+      <span>Inkweb</span>
       <span class="ver-pill" id="version-badge">WASM</span>
     </div>
 
@@ -310,7 +310,7 @@
 
     <div class="bar-spacer"></div>
 
-    <button class="text-btn" id="btn-cmd-palette" title="Inkscape Command Palette (?)">? Search</button>
+    <button class="text-btn" id="btn-cmd-palette" title="Inkweb Command Palette (?)">? Search</button>
     <button class="text-btn" data-act="open-python" title="Python Extensions (Pyodide)">Py</button>
     <button class="text-btn" data-act="open-collab" id="cmd-collab" title="Live Multiplayer Collab">Collab</button>
   </div>
@@ -412,7 +412,7 @@
         <!-- WASM Loading Overlay -->
         <div class="loading-overlay" id="loading-overlay">
           <div class="spinner"></div>
-          <div id="loading-text">Loading Inkscape SIMD WebAssembly Worker…</div>
+          <div id="loading-text">Loading Inkweb SIMD WebAssembly Worker…</div>
         </div>
       </div>
     </main>
@@ -925,7 +925,7 @@
   <!-- Inkscape Command Palette (? Key Quick Action Search) -->
   <div class="cmd-palette-backdrop hidden" id="cmd-palette-backdrop">
     <div class="cmd-palette">
-      <input type="text" id="cmd-palette-input" placeholder="Search Inkscape commands, tools, effects… (Enter to run, Esc to close)" />
+      <input type="text" id="cmd-palette-input" placeholder="Search Inkweb commands, tools, effects… (Enter to run, Esc to close)" />
       <div class="cmd-palette-list" id="cmd-palette-list"></div>
     </div>
   </div>
@@ -946,7 +946,7 @@
   <!-- 5. Bottom Inkscape Color Swatch Palette Strip + Switcher -->
   <div class="palette-wrap">
     <div class="palette-bar" id="palette-bar" title="Click: Set Fill / Active Stop · Shift+Click: Set Stroke · Drag onto canvas shape!"></div>
-    <button class="palette-menu-btn" id="btn-palette-menu" title="Switch Inkscape Color Palette">◀</button>
+    <button class="palette-menu-btn" id="btn-palette-menu" title="Switch Color Palette">◀</button>
   </div>
 
   <!-- 6. Authentic Inkscape Bottom Status Bar -->

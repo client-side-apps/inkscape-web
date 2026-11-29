@@ -40,9 +40,9 @@ export const SAMPLES = {
     <circle id="bool-circle" cx="645" cy="318" r="68"
             style="fill:#a855f7;fill-opacity:0.84;stroke:#faf5ff;stroke-width:2.5"/>
     <text id="title-text" x="62" y="96"
-          style="font-size:38px;font-family:'Noto Sans',sans-serif;fill:#f8fafc;stroke:none">Inkscape web</text>
+          style="font-size:38px;font-family:'Noto Sans',sans-serif;fill:#f8fafc;stroke:none">Inkweb</text>
     <text id="subtitle-text" x="64" y="130"
-          style="font-size:17px;font-family:'Noto Sans',sans-serif;fill:#94a3b8;stroke:none">SPDocument + Cairo + Pango + 2Geom + Livarot + Potrace (WASM Worker)</text>
+          style="font-size:17px;font-family:'Noto Sans',sans-serif;fill:#94a3b8;stroke:none">WebAssembly Vector Editor · Cairo + Pango + 2Geom + Livarot + Potrace</text>
     <text id="hint-text" x="64" y="458"
           style="font-size:14px;font-family:'Adwaita Mono',monospace;fill:#38bdf8;stroke:none">Try Gradient (G), Path FX, Trace Bitmap, Guides from rulers, or Smart Snap (%)</text>
   </g>

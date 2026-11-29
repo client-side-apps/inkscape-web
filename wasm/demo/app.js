@@ -1,4 +1,4 @@
-// Inkscape web — Pure Vanilla JS Bootstrap (Zero Frameworks · Dedicated SIMD WASM Worker · Offline PWA)
+// Inkweb — Pure Vanilla JS Bootstrap (Zero Frameworks · Dedicated SIMD WASM Worker · Offline PWA)
 import { InkscapeEngineClient } from './js/engine-client.js';
 import { loadAutosave } from './js/persistence.js';
 import { CollabManager } from './js/collab.js';
@@ -38,12 +38,12 @@ async function boot() {
     initCanvas(actions);
     initMenus(actions);
 
-    loadingText.textContent = 'Starting Inkscape C++ SIMD WebAssembly Worker…';
+    loadingText.textContent = 'Starting Inkweb SIMD WebAssembly Worker…';
     state.engine = new InkscapeEngineClient();
     const info = await state.engine.init();
 
-    const ver = (info.version || 'Inkscape WASM').replace(' (WebAssembly)', '');
-    document.getElementById('version-badge').textContent = `${ver} · SIMD Worker`;
+    const ver = (info.version || '1.5.0-dev').replace(' (WebAssembly)', '');
+    document.getElementById('version-badge').textContent = `SIMD WASM · ${ver}`;
     if (Array.isArray(info.fonts) && info.fonts.length) {
       state.fonts = info.fonts;
     }
@@ -76,8 +76,8 @@ async function boot() {
       state.collab.joinRoom(roomParam);
     }
   } catch (err) {
-    console.error('Inkscape WASM boot error:', err);
-    loadingText.textContent = `Failed to load Inkscape WASM: ${err?.message || err}`;
+    console.error('Inkweb WASM boot error:', err);
+    loadingText.textContent = `Failed to load Inkweb WASM: ${err?.message || err}`;
   }
 }
 

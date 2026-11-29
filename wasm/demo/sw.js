@@ -1,11 +1,16 @@
-// Offline-first PWA Service Worker for Inkscape web
-const CACHE_NAME = 'inkscape-web-v4';
+// Offline-first PWA Service Worker for Inkweb
+const CACHE_NAME = 'inkweb-v6';
 const CORE_ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './favicon.ico',
+  './favicon-32x32.png',
+  './apple-touch-icon.png',
   './icon.svg',
+  './icon-192.png',
+  './icon-512.png',
   './manifest.webmanifest',
   './inkscape-core.js',
   './inkscape-core.wasm',

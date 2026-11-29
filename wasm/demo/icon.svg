@@ -1,11 +1,103 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1d4ed8"/>
-      <stop offset="100%" stop-color="#7c3aed"/>
+    <!-- Soft bright tile background so the glossy ink icon pops on both dark & light browser tabs -->
+    <linearGradient id="tileBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e8eef5"/>
     </linearGradient>
+
+    <!-- Glossy obsidian ink gradient for the nib & ink wave -->
+    <linearGradient id="inkBody" x1="0.15" y1="0.05" x2="0.88" y2="0.95">
+      <stop offset="0%" stop-color="#334155"/>
+      <stop offset="32%" stop-color="#0f172a"/>
+      <stop offset="72%" stop-color="#020617"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+
+    <!-- Crisp white specular gloss on the left nib bevel -->
+    <linearGradient id="nibGloss" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="55%" stop-color="#e2e8f0" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.0"/>
+    </linearGradient>
+
+    <!-- Secondary silver rim sheen on the right nib facet -->
+    <linearGradient id="rightSheen" x1="1" y1="0.1" x2="0.3" y2="0.85">
+      <stop offset="0%" stop-color="#94a3b8" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#0f172a" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Vector Bezier accent gradient -->
+    <linearGradient id="vecBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow under ink elements -->
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3.2" flood-color="#0f172a" flood-opacity="0.28"/>
+    </filter>
   </defs>
-  <rect width="128" height="128" rx="28" fill="url(#g)"/>
-  <path d="M64 16L18 76c-3 4-1 10 4 11l22 6-7 10c-2 4 1 9 5 9h44c4 0 7-5 5-9l-7-10 22-6c5-1 7-7 4-11L64 16z" fill="#f8fafc"/>
-  <path d="M64 30L42 58l12 6 10-11 10 11 12-6L64 30z" fill="#1e293b"/>
+
+  <!-- Rounded squircle app tile -->
+  <rect x="3" y="3" width="122" height="122" rx="28" fill="url(#tileBg)" stroke="#cbd5e1" stroke-width="2"/>
+
+  <!-- Subtle Bezier curve & tangent handle line framing the nib tip -->
+  <path d="M 20,56 C 34,24 94,24 108,56" fill="none" stroke="url(#vecBlue)" stroke-width="3.2" stroke-linecap="round" opacity="0.9"/>
+  <line x1="30" y1="22" x2="98" y2="22" stroke="#3584e4" stroke-width="2" stroke-dasharray="3.5 2.5" opacity="0.85"/>
+  <!-- Left & right circular Bezier control handles -->
+  <circle cx="30" cy="22" r="5" fill="#ffffff" stroke="#2563eb" stroke-width="2.4"/>
+  <circle cx="98" cy="22" r="5" fill="#ffffff" stroke="#2563eb" stroke-width="2.4"/>
+
+  <!-- Main Glossy Ink Fountain Pen Nib + Flowing Ink Base -->
+  <g filter="url(#softShadow)">
+    <!-- Sculpted ink-nib silhouette -->
+    <path d="M 64,21
+             C 66,21 90,52 94,65
+             C 96,72 86,84 82,91
+             L 46,91
+             C 42,84 32,72 34,65
+             C 38,52 62,21 64,21 Z"
+          fill="url(#inkBody)" stroke="#020617" stroke-width="2" stroke-linejoin="round"/>
+
+    <!-- Glossy white highlight bevel along the upper-left facet (classic ink sheen) -->
+    <path d="M 62.5,26.5
+             C 55,37 42,56 39,65.5
+             C 38.2,68 41.5,73 45.5,78
+             C 47.5,67 54,48 62.5,34 Z"
+          fill="url(#nibGloss)"/>
+
+    <!-- Subtle metallic sheen on right facet -->
+    <path d="M 65.5,27
+             C 73,37 86,56 89,65.5
+             C 89.8,68 86,74 82.5,79
+             C 82,66 74,47 65.5,35 Z"
+          fill="url(#rightSheen)"/>
+
+    <!-- Crisp nib slit & breather hole -->
+    <line x1="64" y1="23" x2="64" y2="57" stroke="#f8fafc" stroke-width="2.8" stroke-linecap="round"/>
+    <circle cx="64" cy="61" r="6.8" fill="#f8fafc" stroke="#0f172a" stroke-width="1.5"/>
+    <circle cx="64" cy="61" r="3.2" fill="#38bdf8"/>
+
+    <!-- Collar band & flowing liquid-ink puddle base -->
+    <rect x="44" y="92" width="40" height="8" rx="4" fill="#1e293b" stroke="#020617" stroke-width="1.5"/>
+    <path d="M 30,104
+             C 38,99 52,102 64,102
+             C 76,102 90,99 98,104
+             C 103,107 100,113 91,114
+             C 79,115 74,110 64,112
+             C 54,114 44,116 36,113
+             C 28,110 26,106.5 30,104 Z"
+          fill="url(#inkBody)"/>
+    <!-- Liquid-ink specular highlight on the puddle -->
+    <path d="M 38,106.5 C 46,104.5 55,105.8 61,106.4" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.6"/>
+
+    <!-- Tiny playful ink droplet off to the side -->
+    <circle cx="105" cy="96" r="4.2" fill="#0f172a"/>
+    <circle cx="103.8" cy="94.7" r="1.2" fill="#ffffff" opacity="0.8"/>
+  </g>
+
+  <!-- Crisp Vector Anchor Node Square right at the nib tip -->
+  <rect x="59.5" y="17.5" width="9" height="9" rx="1.2" fill="#38bdf8" stroke="#0f172a" stroke-width="2"/>
 </svg>
