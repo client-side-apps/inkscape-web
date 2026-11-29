@@ -441,33 +441,48 @@ public:
         return _active_container_id;
     }
 
-    // Persistent Cairo surface + Inkscape DrawingCache + SIMD RGBA + Dirty-Rect partial blitting
+    // Persistent Cairo surface + Inkscape DrawingCache + SIMD RGBA + Dirty-Rect + Half-Res Interactive Rendering
     emscripten::val renderViewport(int width, int height, double panX, double panY, double zoom, bool checkerboard)
     {
-        return renderViewportDirty(width, height, panX, panY, zoom, checkerboard, 0, 0, width, height);
+        return renderViewportScaled(width, height, panX, panY, zoom, checkerboard, 0, 0, width, height, 1.0);
     }
 
     emscripten::val renderViewportDirty(int width, int height, double panX, double panY, double zoom, bool checkerboard,
                                         int dirtyX, int dirtyY, int dirtyW, int dirtyH)
+    {
+        return renderViewportScaled(width, height, panX, panY, zoom, checkerboard, dirtyX, dirtyY, dirtyW, dirtyH, 1.0);
+    }
+
+    emscripten::val renderViewportScaled(int width, int height, double panX, double panY, double zoom, bool checkerboard,
+                                         int dirtyX, int dirtyY, int dirtyW, int dirtyH, double renderScale)
     {
         if (width <= 0 || height <= 0) {
             _rgba_buf.clear();
             return emscripten::val(emscripten::typed_memory_view(_rgba_buf.size(), _rgba_buf.data()));
         }
 
-        bool fullReset = (!_vp_surface || _vp_w != width || _vp_h != height);
+        double sc = std::clamp(renderScale, 0.25, 1.0);
+        int surfW = std::max(1, static_cast<int>(std::round(width * sc)));
+        int surfH = std::max(1, static_cast<int>(std::round(height * sc)));
+        double effPanX = panX * sc;
+        double effPanY = panY * sc;
+        double effZoom = zoom * sc;
+
+        bool fullReset = (!_vp_surface || _vp_w != surfW || _vp_h != surfH);
         if (fullReset) {
             if (_vp_surface) cairo_surface_destroy(_vp_surface);
-            _vp_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-            _vp_w = width;
-            _vp_h = height;
+            _vp_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, surfW, surfH);
+            _vp_w = surfW;
+            _vp_h = surfH;
             dirtyX = 0; dirtyY = 0; dirtyW = width; dirtyH = height;
+            _last_cam_valid = false;
         }
 
-        int rx = std::clamp(dirtyX, 0, width - 1);
-        int ry = std::clamp(dirtyY, 0, height - 1);
-        int rw = std::clamp(dirtyW, 1, width - rx);
-        int rh = std::clamp(dirtyH, 1, height - ry);
+        int rx = std::clamp(static_cast<int>(std::floor(dirtyX * sc)), 0, surfW - 1);
+        int ry = std::clamp(static_cast<int>(std::floor(dirtyY * sc)), 0, surfH - 1);
+        int rw = std::clamp(static_cast<int>(std::ceil(dirtyW * sc)), 1, surfW - rx);
+        int rh = std::clamp(static_cast<int>(std::ceil(dirtyH * sc)), 1, surfH - ry);
+        if (fullReset) { rx = 0; ry = 0; rw = surfW; rh = surfH; }
 
         cairo_t *cr = cairo_create(_vp_surface);
         cairo_rectangle(cr, rx, ry, rw, rh);
@@ -492,14 +507,14 @@ public:
             }
 
             for (auto const &pr : pageRects) {
-                double px0 = panX + pr.left() * zoom;
-                double py0 = panY + pr.top() * zoom;
-                double pw  = pr.width() * zoom;
-                double ph  = pr.height() * zoom;
+                double px0 = effPanX + pr.left() * effZoom;
+                double py0 = effPanY + pr.top() * effZoom;
+                double pw  = pr.width() * effZoom;
+                double ph  = pr.height() * effZoom;
 
                 cairo_save(cr);
                 cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.42);
-                cairo_rectangle(cr, px0 + 5, py0 + 6, pw, ph);
+                cairo_rectangle(cr, px0 + 5 * sc, py0 + 6 * sc, pw, ph);
                 cairo_fill(cr);
 
                 cairo_rectangle(cr, px0, py0, pw, ph);
@@ -515,8 +530,21 @@ public:
                 cairo_restore(cr);
             }
 
-            Geom::Affine affine = Geom::Scale(zoom, zoom) * Geom::Translate(panX, panY);
-            _drawing->root()->setTransform(affine);
+            // CRITICAL PERF: Only call setTransform() when camera actually changed so Inkscape DrawingCache stays HOT!
+            bool camChanged = !_last_cam_valid ||
+                std::abs(_last_pan_x - effPanX) > 1e-4 ||
+                std::abs(_last_pan_y - effPanY) > 1e-4 ||
+                std::abs(_last_zoom - effZoom) > 1e-6;
+            if (camChanged) {
+                Geom::Affine affine = Geom::Scale(effZoom, effZoom) * Geom::Translate(effPanX, effPanY);
+                _drawing->root()->setTransform(affine);
+                _drawing->setCacheLimit(Geom::IntRect::from_xywh(-64, -64, surfW + 128, surfH + 128));
+                _last_pan_x = effPanX;
+                _last_pan_y = effPanY;
+                _last_zoom = effZoom;
+                _last_cam_valid = true;
+            }
+
             Geom::IntRect area = Geom::IntRect::from_xywh(rx, ry, rw, rh);
             _drawing->update(area);
 
@@ -524,10 +552,10 @@ public:
             _drawing->render(dc, area, 0);
 
             for (auto const &pr : pageRects) {
-                double px0 = panX + pr.left() * zoom;
-                double py0 = panY + pr.top() * zoom;
-                double pw  = pr.width() * zoom;
-                double ph  = pr.height() * zoom;
+                double px0 = effPanX + pr.left() * effZoom;
+                double py0 = effPanY + pr.top() * effZoom;
+                double pw  = pr.width() * effZoom;
+                double ph  = pr.height() * effZoom;
                 cairo_set_source_rgba(cr, 0.35, 0.45, 0.65, 0.6);
                 cairo_set_line_width(cr, 1.0);
                 cairo_rectangle(cr, px0 + 0.5, py0 + 0.5, pw, ph);
@@ -550,9 +578,20 @@ public:
     {
         if (!_doc || !_drawing || !_doc->getRoot()) return "";
         _doc->ensureUpToDate();
-        Geom::Affine affine = Geom::Scale(zoom, zoom) * Geom::Translate(panX, panY);
-        _drawing->root()->setTransform(affine);
-        _drawing->update();
+        // Keep root transform untouched if already matching (preserves DrawingCache!)
+        bool camChanged = !_last_cam_valid ||
+            std::abs(_last_pan_x - panX) > 1e-4 ||
+            std::abs(_last_pan_y - panY) > 1e-4 ||
+            std::abs(_last_zoom - zoom) > 1e-6;
+        if (camChanged) {
+            Geom::Affine affine = Geom::Scale(zoom, zoom) * Geom::Translate(panX, panY);
+            _drawing->root()->setTransform(affine);
+            _last_pan_x = panX;
+            _last_pan_y = panY;
+            _last_zoom = zoom;
+            _last_cam_valid = true;
+            _drawing->update();
+        }
 
         SPObject *scope = _doc->getRoot();
         if (!_active_container_id.empty()) {
@@ -2514,6 +2553,7 @@ public:
         cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
         Geom::Affine aff = Geom::Translate(-(ubox->left() - pad), -(ubox->top() - pad)) * Geom::Scale(scale, scale);
         _drawing->root()->setTransform(aff);
+        _last_cam_valid = false;
         Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, w, h);
         _drawing->update(area);
         Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
@@ -2536,6 +2576,7 @@ public:
         cairo_surface_t *surface = cairo_ps_surface_create_for_stream(vec_write_cb, &_eps_buf, pw, ph);
         cairo_ps_surface_set_eps(surface, true);
         _drawing->root()->setTransform(Geom::Scale(scale, scale));
+        _last_cam_valid = false;
         Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, static_cast<int>(std::ceil(pw)), static_cast<int>(std::ceil(ph)));
         _drawing->update(area);
         Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
@@ -2559,6 +2600,7 @@ public:
 
         cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
         _drawing->root()->setTransform(Geom::Scale(scale, scale));
+        _last_cam_valid = false;
         Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, w, h);
         _drawing->update(area);
 
@@ -2600,6 +2642,7 @@ public:
             if (i > 0) cairo_pdf_surface_set_size(surface, pw, ph);
             Geom::Affine aff = Geom::Translate(-pages[i].left(), -pages[i].top()) * Geom::Scale(scale, scale);
             _drawing->root()->setTransform(aff);
+            _last_cam_valid = false;
             Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, static_cast<int>(std::ceil(pw)), static_cast<int>(std::ceil(ph)));
             _drawing->update(area);
             Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
@@ -2694,7 +2737,7 @@ private:
         _doc->ensureUpToDate();
         _dkey = SPItem::display_key_new(1);
         _drawing = std::make_unique<Inkscape::Drawing>();
-        _drawing->setCacheBudget(16 * 1024 * 1024);
+        _drawing->setCacheBudget(48 * 1024 * 1024);
         _drawing->setRenderMode(_render_mode);
         _drawing->setColorMode(_color_mode);
         auto *root = _doc->getRoot()->invoke_show(*_drawing, _dkey, SP_ITEM_SHOW_DISPLAY);
@@ -2702,6 +2745,7 @@ private:
             root_group->setPickChildren(true);
         }
         _drawing->setRoot(root);
+        _last_cam_valid = false;
     }
 
     void _detach_drawing()
@@ -2711,6 +2755,7 @@ private:
         }
         _drawing.reset();
         _dkey = 0;
+        _last_cam_valid = false;
     }
 
     SPObject *_find_obj(std::string const &id)
@@ -2857,8 +2902,18 @@ private:
                << ",\"fill\":\"" << json_escape(fill_str) << "\""
                << ",\"stroke\":\"" << json_escape(stroke_str) << "\""
                << ",\"strokeWidth\":" << stroke_w
-               << ",\"opacity\":" << opacity
-               << "}";
+               << ",\"opacity\":" << opacity;
+            if (!is_layer) {
+                auto box = item->documentVisualBounds();
+                if (!box) box = item->documentGeometricBounds();
+                if (box) {
+                    ss << ",\"bbox\":{\"x\":" << box->left()
+                       << ",\"y\":" << box->top()
+                       << ",\"width\":" << box->width()
+                       << ",\"height\":" << box->height() << "}";
+                }
+            }
+            ss << "}";
 
             if (is_group) {
                 _collect_objects(&child, depth + 1, id, ss, first);
@@ -2877,6 +2932,10 @@ private:
     cairo_surface_t *_vp_surface = nullptr;
     int _vp_w = 0;
     int _vp_h = 0;
+    bool _last_cam_valid = false;
+    double _last_pan_x = 0.0;
+    double _last_pan_y = 0.0;
+    double _last_zoom = 1.0;
     std::vector<uint8_t> _rgba_buf;
     std::vector<uint8_t> _png_buf;
     std::vector<uint8_t> _pdf_buf;
@@ -2900,6 +2959,7 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("getActiveContainer", &InkscapeSession::getActiveContainer)
         .function("renderViewport", &InkscapeSession::renderViewport)
         .function("renderViewportDirty", &InkscapeSession::renderViewportDirty)
+        .function("renderViewportScaled", &InkscapeSession::renderViewportScaled)
         .function("pickAt", &InkscapeSession::pickAt)
         .function("pickInRect", &InkscapeSession::pickInRect)
         .function("listObjects", &InkscapeSession::listObjects)

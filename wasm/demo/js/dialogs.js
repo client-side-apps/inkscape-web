@@ -243,7 +243,7 @@ export function initDialogs(actions) {
         state.recordHistory(historyLabel);
         await state.refreshUI();
       }
-      state.render();
+      state.render(null, commit ? 1.0 : 0.5);
     } else {
       await applyMultiStopGradient(commit);
     }
@@ -1286,6 +1286,7 @@ export function initDialogs(actions) {
   });
 
   state.refreshUI = () => refreshUI(actions, { updatePaintModeVisibility, syncActiveGradStopToWheel, setWheelDisplayOnly, pushGradLiveOrCommit });
+  state.refreshSelection = () => refreshSelection(actions, { updatePaintModeVisibility, syncActiveGradStopToWheel, setWheelDisplayOnly, pushGradLiveOrCommit });
   state.setStatus = (msg) => { document.getElementById('status-msg').textContent = msg; };
 }
 
@@ -1326,7 +1327,7 @@ export async function applyStyleToSelection(prop, val, commit) {
     state.recordHistory(`Set ${prop}`);
     await state.refreshUI();
   }
-  state.render();
+  state.render(null, commit ? 1.0 : 0.5);
 }
 
 function parsePaintVal(raw) {
@@ -1979,6 +1980,13 @@ export async function refreshUI(actions, hooks = _gradHooks) {
   }
   state.guides = snap.guides || [];
   state.bboxes = snap.bboxes || {};
+  state.allBBoxes = {};
+  for (const o of state.objects) {
+    if (o.bbox) state.allBBoxes[o.id] = o.bbox;
+  }
+  for (const [id, b] of Object.entries(state.bboxes)) {
+    state.allBBoxes[id] = b;
+  }
   state.activeLpes = snap.activeLpes || [];
   state.activeStyle = snap.activeStyle || '';
   state.activeGradient = snap.activeGradient || null;
@@ -2023,6 +2031,7 @@ export async function refreshUI(actions, hooks = _gradHooks) {
     }
 
     const row = document.createElement('div');
+    row.dataset.oid = obj.id;
     row.className = 'obj-row'
       + (obj.isLayer ? ' layer-row' : '')
       + (obj.isLayer && obj.id === state.activeLayer ? ' active-layer' : '')
@@ -2099,7 +2108,7 @@ export async function refreshUI(actions, hooks = _gradHooks) {
         state.selectedNode = null;
         state.selectedNodes = new Set();
       }
-      await state.refreshUI();
+      await state.refreshSelection();
       state.redrawOverlays();
     });
 
@@ -2147,5 +2156,63 @@ export async function refreshUI(actions, hooks = _gradHooks) {
 
   if (state.activeDialog === 'xml' && snap.xml !== null) {
     document.getElementById('xml-editor').value = snap.xml;
+  }
+}
+
+// Fast selection-only refresh: skips full listObjects() & skips rebuilding #obj-list DOM!
+export async function refreshSelection(actions, hooks = _gradHooks) {
+  if (hooks) _gradHooks = hooks;
+  if (!state.engine || !state.engine.ready) return;
+  const snap = await state.engine.selectionSnapshot({
+    selectedIds: state.selectedIds,
+    nodeEditId: state.tool === 'node' ? state.nodeEditId : null,
+    gradId: state.selectedIds[0] || null,
+    gradProp: state.fsTab === 'stroke' ? 'stroke' : 'fill',
+  });
+  state.bboxes = snap.bboxes || {};
+  for (const [id, b] of Object.entries(state.bboxes)) state.allBBoxes[id] = b;
+  state.activeLpes = snap.activeLpes || [];
+  state.activeStyle = snap.activeStyle || '';
+  state.activeGradient = snap.activeGradient || null;
+  state.activeShapeParams = snap.activeShapeParams || null;
+  if (snap.nodeSubpaths) state.nodeSubpaths = snap.nodeSubpaths;
+
+  const canBool = state.selectedIds.length === 2;
+  document.querySelectorAll('.bool-btn').forEach((b) => { b.disabled = !canBool; });
+
+  // Toggle .selected class in-place on existing Layers rows (zero DOM churn!)
+  const selSet = new Set(state.selectedIds);
+  document.querySelectorAll('#obj-list .obj-row').forEach((r) => {
+    r.classList.toggle('selected', selSet.has(r.dataset.oid));
+  });
+
+  const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
+  if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
+    document.getElementById('txt-content-area').value = await state.engine.call('getTextContent', primaryObj.id);
+  }
+
+  syncFillStrokeControls(_gradHooks);
+  renderToolControls(actions);
+  if (state.activeDialog === 'lpe') renderLpePanel();
+
+  if (state.selectedIds.length === 1 && primaryObj) {
+    const layerObj = state.objects.find((o) => o.id === state.activeLayer);
+    const layerName = layerObj ? (layerObj.label || layerObj.id) : 'Layer 1';
+    const niceTag = primaryObj.tag.replace(/^svg:/, '');
+    const kindLabel = niceTag === 'rect' ? 'Rectangle' : (niceTag === 'circle' ? 'Circle' : (niceTag === 'ellipse' ? 'Ellipse' : (niceTag === 'path' ? 'Path' : (niceTag === 'text' ? 'Text' : (niceTag === 'g' ? 'Group' : niceTag)))));
+    let extra = '';
+    if (state.tool === 'node' && state.nodeSubpaths.length) {
+      extra = ` (${state.nodeSubpaths.reduce((acc, s) => acc + s.nodes.length, 0)} nodes)`;
+    } else if (state.activeShapeParams?.kind === 'rect' && state.activeShapeParams.rx > 0) {
+      extra = ` (rx=${Math.round(state.activeShapeParams.rx)}px)`;
+    } else if (state.activeGradient) {
+      extra = ` (${state.activeGradient.type} gradient, ${state.activeGradient.stops.length} stops — drag handles directly on canvas!)`;
+    }
+    const tip = state.tool === 'select'
+      ? (state.selectMode === 'scale' ? ' Click again for rotation/skew handles.' : ' Drag (+) crosshair to move rotation center; Shift+Click to reset.')
+      : '';
+    document.getElementById('status-msg').textContent = `${kindLabel} #${primaryObj.id}${extra} in layer ${layerName}.${tip}`;
+  } else if (state.selectedIds.length > 1) {
+    document.getElementById('status-msg').textContent = `${state.selectedIds.length} objects selected. Shift+Click to add/remove; Ctrl+G to group; Ctrl++ for Union.`;
   }
 }

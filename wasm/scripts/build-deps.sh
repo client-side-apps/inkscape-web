@@ -367,7 +367,7 @@ PYEOF
 build_gdk_pixbuf() {
     extract "gdk-pixbuf-2.42.12.tar.xz" "gdk-pixbuf-2.42.12"
     meson_build gdk-pixbuf "gdk-pixbuf-2.42.12" \
-        "-Dc_link_args=['-L$SYSROOT/lib','-lpng16','-ljpeg','-lz','-Wno-unused-command-line-argument']" \
+        "-Dc_link_args=['-L$SYSROOT/lib','-sSUPPORT_LONGJMP=wasm','-lpng16','-ljpeg','-lz','-Wno-unused-command-line-argument']" \
         -Dman=false \
         -Dgtk_doc=false \
         -Dintrospection=disabled \

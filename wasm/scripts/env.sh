@@ -27,9 +27,9 @@ export CCACHE_DISABLE=1
 export MESON_EMSCRIPTEN_NO_THREADS=1
 
 # Common Emscripten C/C++ flags for static libraries in sysroot
-# Note: Only enable -fexceptions on C++ (not C) so C libraries using setjmp/longjmp link cleanly.
-export WASM_CFLAGS="-O2 -I$SYSROOT/include -Wno-counter-extension"
-export WASM_CXXFLAGS="-O2 -fexceptions -I$SYSROOT/include"
+# Native -fwasm-exceptions + -sSUPPORT_LONGJMP=wasm + -msimd128 + -O3 for high performance & tiny JS glue.
+export WASM_CFLAGS="-O3 -msimd128 -sSUPPORT_LONGJMP=wasm -I$SYSROOT/include -Wno-counter-extension"
+export WASM_CXXFLAGS="-O3 -msimd128 -fwasm-exceptions -sSUPPORT_LONGJMP=wasm -I$SYSROOT/include"
 export WASM_LDFLAGS="-L$SYSROOT/lib"
 
 # Generate Meson cross-file for Emscripten wasm32
@@ -45,10 +45,10 @@ pkg-config = '$(which pkg-config)'
 cmake = '$(which cmake)'
 
 [built-in options]
-c_args = ['-O2', '-I$SYSROOT/include', '-Wno-unused-command-line-argument', '-Wno-counter-extension']
-cpp_args = ['-O2', '-fexceptions', '-I$SYSROOT/include', '-Wno-unused-command-line-argument']
-c_link_args = ['-L$SYSROOT/lib', '-Wno-unused-command-line-argument']
-cpp_link_args = ['-L$SYSROOT/lib', '-fexceptions', '-Wno-unused-command-line-argument']
+c_args = ['-O3', '-msimd128', '-sSUPPORT_LONGJMP=wasm', '-I$SYSROOT/include', '-Wno-unused-command-line-argument', '-Wno-counter-extension']
+cpp_args = ['-O3', '-msimd128', '-fwasm-exceptions', '-sSUPPORT_LONGJMP=wasm', '-I$SYSROOT/include', '-Wno-unused-command-line-argument']
+c_link_args = ['-L$SYSROOT/lib', '-sSUPPORT_LONGJMP=wasm', '-Wno-unused-command-line-argument']
+cpp_link_args = ['-L$SYSROOT/lib', '-fwasm-exceptions', '-sSUPPORT_LONGJMP=wasm', '-Wno-unused-command-line-argument']
 default_library = 'static'
 buildtype = 'release'
 

@@ -58,9 +58,15 @@ body {
   gap: 5px;
   font-weight: 600;
   font-size: 12px;
-  padding: 0 8px 0 4px;
+  padding: 2px 8px 2px 4px;
   margin-right: 4px;
   border-right: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.brand-mark:hover {
+  background: var(--bg-control);
 }
 
 .ver-pill {
@@ -110,11 +116,13 @@ body {
   flex-direction: column;
 }
 
-.menu-dropdown button {
+.menu-dropdown button,
+.menu-dropdown a.menu-link {
   background: transparent;
   border: none;
   color: var(--text);
   text-align: left;
+  text-decoration: none;
   padding: 5px 10px;
   border-radius: 3px;
   font-size: 12px;
@@ -125,7 +133,8 @@ body {
   gap: 16px;
 }
 
-.menu-dropdown button:hover {
+.menu-dropdown button:hover,
+.menu-dropdown a.menu-link:hover {
   background: var(--accent);
   color: #fff;
 }
@@ -1644,7 +1653,8 @@ button:disabled {
     z-index: 260;
   }
 
-  .menu-dropdown button {
+  .menu-dropdown button,
+  .menu-dropdown a.menu-link {
     padding: 9px 12px;
     font-size: 13px;
   }
@@ -1961,4 +1971,146 @@ button:disabled {
     right: 8px;
     bottom: 8px;
   }
+}
+
+/* About Inkweb Modal */
+.about-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 320;
+}
+.about-backdrop.hidden { display: none; }
+
+.about-modal {
+  width: 470px;
+  max-width: 100%;
+  max-height: 90dvh;
+  overflow-y: auto;
+  background: #24252b;
+  border: 1px solid #444652;
+  border-radius: 12px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+}
+
+.about-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid #343640;
+}
+.about-icon {
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+.about-title-wrap { flex: 1; }
+.about-title-wrap h2 {
+  margin: 0;
+  font-size: 18px;
+  color: #f8fafc;
+}
+.about-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.about-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 15px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.about-close:hover { background: var(--bg-control); color: #fff; }
+
+.about-body {
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #d6dae3;
+}
+.about-body p { margin: 0; }
+.about-body a { color: #78aeed; text-decoration: none; }
+.about-body a:hover { text-decoration: underline; }
+.about-body code {
+  background: #18191e;
+  border: 1px solid #32343d;
+  border-radius: 3px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #93c5fd;
+}
+
+.about-links {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.about-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 9px 12px;
+  background: #1c1d22;
+  border: 1px solid #363842;
+  border-radius: 7px;
+  text-decoration: none !important;
+  transition: border-color 0.15s, background 0.15s;
+}
+.about-link-card:hover {
+  border-color: var(--accent);
+  background: #222633;
+}
+.about-link-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: #f1f5f9;
+}
+.about-link-url {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #78aeed;
+}
+
+.about-legal {
+  background: #1a1b20;
+  border: 1px solid #30323b;
+  border-radius: 7px;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.about-legal strong { color: #cbd5e1; }
+
+.about-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 18px 14px;
+  border-top: 1px solid #343640;
+}
+.about-standalone-link {
+  font-size: 11.5px;
+  color: #78aeed;
+  text-decoration: none;
+}
+.about-standalone-link:hover { text-decoration: underline; }
+.about-footer button.primary {
+  padding: 6px 16px;
+  border-radius: 5px;
+  cursor: pointer;
 }

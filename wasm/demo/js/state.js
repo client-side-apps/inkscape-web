@@ -190,6 +190,7 @@ export const state = {
   selectedIds: [],
   objects: [],
   bboxes: {},
+  allBBoxes: {},
   pages: [],
   selectedPageId: null,
   guides: [],

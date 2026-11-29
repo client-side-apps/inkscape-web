@@ -11,11 +11,14 @@ set(INKSCAPE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set(INKSCAPE_SRC  "${INKSCAPE_ROOT}/src")
 set(WASM_SYSROOT  "${CMAKE_CURRENT_SOURCE_DIR}/sysroot" CACHE PATH "WASM dependency sysroot")
 
-# Emscripten ports for header-only Boost & ICU
+# Emscripten ports for header-only Boost & ICU + Native WASM Exceptions/SJLJ + SIMD128 + O3
 add_compile_options(
+    -O3
+    -msimd128
     -sUSE_BOOST_HEADERS=1
     -sUSE_ICU=1
-    -fexceptions
+    -fwasm-exceptions
+    -sSUPPORT_LONGJMP=wasm
     -Wno-unused-command-line-argument
     -Wno-deprecated-declarations
     -Wno-switch
@@ -23,7 +26,8 @@ add_compile_options(
 add_link_options(
     -sUSE_BOOST_HEADERS=1
     -sUSE_ICU=1
-    -fexceptions
+    -fwasm-exceptions
+    -sSUPPORT_LONGJMP=wasm
 )
 
 find_package(PkgConfig REQUIRED)
@@ -339,7 +343,7 @@ set_target_properties(inkscape-core PROPERTIES
 )
 
 target_link_options(inkscape-core PRIVATE
-    -O1
+    -O3
     --bind
     -sMODULARIZE=1
     -sEXPORT_ES6=1

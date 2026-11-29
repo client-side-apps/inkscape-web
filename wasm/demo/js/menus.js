@@ -573,6 +573,12 @@ export function buildActions() {
     'open-history': () => state.openDialog('history'),
     'open-doc': () => state.openDialog('doc'),
     'open-xml': () => state.openDialog('xml'),
+    'open-about': () => {
+      document.getElementById('about-backdrop')?.classList.remove('hidden');
+    },
+    'open-cmd-palette': () => {
+      document.getElementById('btn-cmd-palette')?.click();
+    },
   };
 
   return actions;
@@ -647,6 +653,23 @@ export function initMenus(actions) {
   });
 
   document.addEventListener('click', closeAllMenus);
+
+  // About Inkweb Modal wiring (Help -> About Inkweb, top-left brand click, Esc to close)
+  const aboutBackdrop = document.getElementById('about-backdrop');
+  const closeAbout = () => aboutBackdrop?.classList.add('hidden');
+  document.getElementById('btn-about-close')?.addEventListener('click', closeAbout);
+  document.getElementById('btn-about-ok')?.addEventListener('click', closeAbout);
+  aboutBackdrop?.addEventListener('click', (e) => { if (e.target === aboutBackdrop) closeAbout(); });
+  document.getElementById('btn-brand-about')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeAllMenus();
+    actions['open-about']();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && aboutBackdrop && !aboutBackdrop.classList.contains('hidden')) {
+      closeAbout();
+    }
+  });
 
   document.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -941,6 +964,7 @@ export function initMenus(actions) {
     { label: 'File: Export Multi-Page Vector PDF', cat: 'File', kbd: '', run: () => actions['export-pdf']() },
     { label: 'File: Export Vector EPS (PostScript)', cat: 'File', kbd: '', run: () => actions['export-eps']() },
     { label: 'File: Export AutoCAD DXF', cat: 'File', kbd: '', run: () => actions['export-dxf']() },
+    { label: 'Help: About Inkweb (Repo & Original Inkscape)', cat: 'Help', kbd: '', run: () => actions['open-about']() },
   ];
 
   const backdrop = document.getElementById('cmd-palette-backdrop');

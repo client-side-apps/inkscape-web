@@ -1,5 +1,4 @@
-// Async RPC client + coalesced dirty-rect 60fps render scheduler for the Inkscape WASM Web Worker
-
+// Async RPC client + coalesced dirty-rect/half-res 60fps render scheduler + buffer recycler
 export class InkscapeEngineClient {
   constructor() {
     this.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -19,7 +18,7 @@ export class InkscapeEngineClient {
     };
 
     this.worker.onerror = (err) => {
-      console.error('Inkscape WASM Worker fatal error:', err);
+      console.error('Inkweb WASM Worker fatal error:', err);
     };
   }
 
@@ -29,6 +28,12 @@ export class InkscapeEngineClient {
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ id, ...msg }, transfer);
     });
+  }
+
+  recycleBuffer(buf) {
+    if (buf && buf.byteLength > 0) {
+      this.worker.postMessage({ type: 'recycle', buf }, [buf]);
+    }
   }
 
   async init() {
@@ -49,24 +54,27 @@ export class InkscapeEngineClient {
     return this._send({ type: 'snapshot', args: opts });
   }
 
+  selectionSnapshot(opts = {}) {
+    return this._send({ type: 'selectionSnapshot', args: opts });
+  }
+
   exportBinary(method, ...args) {
     return this._send({ type: 'binary', method, args });
   }
 
-  // Coalescing render queue supporting full & dirty-rect partial viewport blits
-  scheduleRender(w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect = null) {
-    if (this.queuedRender && this.queuedRender.dirtyRect && dirtyRect) {
-      // Union queued dirty rects so nothing is lost when collapsing drag frames
+  // Coalescing render queue supporting full, dirty-rect, and half-res interactive renders
+  scheduleRender(w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect = null, renderScale = 1.0) {
+    if (this.queuedRender && this.queuedRender.renderScale === 1.0 && renderScale === 1.0 && this.queuedRender.dirtyRect && dirtyRect) {
       const a = this.queuedRender.dirtyRect;
       const x0 = Math.min(a.x, dirtyRect.x);
       const y0 = Math.min(a.y, dirtyRect.y);
       const x1 = Math.max(a.x + a.w, dirtyRect.x + dirtyRect.w);
       const y1 = Math.max(a.y + a.h, dirtyRect.y + dirtyRect.h);
       dirtyRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-    } else if (this.queuedRender && !this.queuedRender.dirtyRect) {
-      dirtyRect = null; // Full render already queued
+    } else if (this.queuedRender && !this.queuedRender.dirtyRect && renderScale === 1.0) {
+      dirtyRect = null;
     }
-    this.queuedRender = { w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect };
+    this.queuedRender = { w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect, renderScale };
     if (!this.renderInFlight) this._pumpRender();
   }
 
@@ -78,7 +86,7 @@ export class InkscapeEngineClient {
     try {
       const frame = await this._send({
         type: 'render',
-        args: [job.w, job.h, job.panX, job.panY, job.zoom, job.checkerboard, job.dirtyRect],
+        args: [job.w, job.h, job.panX, job.panY, job.zoom, job.checkerboard, job.dirtyRect, job.renderScale],
       });
       job.onFrame(frame);
     } catch (err) {

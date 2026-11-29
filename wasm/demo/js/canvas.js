@@ -91,40 +91,102 @@ export function initCanvas(actions) {
   const d2sX = (dx) => state.panX + dx * state.zoom;
   const d2sY = (dy) => state.panY + dy * state.zoom;
 
-  async function smartSnap(docX, docY, excludeIds = []) {
+  // Offscreen cached frame canvas for 120fps GPU pan/zoom/pinch & half-res interactive upscaling
+  const frameCanvas = document.createElement('canvas');
+  const frameCtx = frameCanvas.getContext('2d');
+  let frameCam = { panX: 0, panY: 0, zoom: 1, w: 0, h: 0, valid: false };
+  let sharpRenderTimer = null;
+
+  // Synchronous 0.05ms JS Smart Snapping (zero Worker round-trip during drag!)
+  function smartSnap(docX, docY, excludeIds = []) {
     const sc = state.snapConfig;
-    if (!sc.enabled || !state.engine || !state.engine.ready) {
+    if (!sc.enabled) {
       state.snapIndicator = null;
       return { x: docX, y: docY };
     }
-    const seq = ++snapReqSeq;
-    try {
-      const threshDoc = 10 / Math.max(0.1, state.zoom);
-      const resStr = await state.engine.call(
-        'snapPoint',
-        docX,
-        docY,
-        excludeIds.join(','),
-        threshDoc,
-        sc.nodes,
-        sc.bbox,
-        sc.page,
-        sc.guides,
-        sc.grid,
-        state.gridStep
-      );
-      if (seq !== snapReqSeq) return { x: docX, y: docY };
-      const res = JSON.parse(resStr);
-      if (res && res.snapped) {
-        state.snapIndicator = res;
-        return { x: res.x, y: res.y };
+    const excl = new Set(excludeIds);
+    const thresh = 10 / Math.max(0.1, state.zoom);
+    let bestPtDist = thresh;
+    let bestPt = null;
+    let bestXDist = thresh;
+    let bestX = null;
+    let bestYDist = thresh;
+    let bestY = null;
+
+    const tryPt = (px, py, label) => {
+      const d = Math.hypot(px - docX, py - docY);
+      if (d < bestPtDist) { bestPtDist = d; bestPt = { x: px, y: py, label }; }
+    };
+    const tryX = (px, label) => {
+      const d = Math.abs(px - docX);
+      if (d < bestXDist) { bestXDist = d; bestX = { x: px, label }; }
+    };
+    const tryY = (py, label) => {
+      const d = Math.abs(py - docY);
+      if (d < bestYDist) { bestYDist = d; bestY = { y: py, label }; }
+    };
+
+    if (sc.guides && state.guides.length) {
+      for (const g of state.guides) {
+        if (g.horizontal) tryY(g.y, 'Guide');
+        else tryX(g.x, 'Guide');
       }
-      state.snapIndicator = null;
-      return { x: docX, y: docY };
-    } catch {
-      state.snapIndicator = null;
-      return { x: docX, y: docY };
     }
+
+    if (sc.page) {
+      const pages = state.pages.length ? state.pages : [{ x: 0, y: 0, width: state.docWidth, height: state.docHeight }];
+      for (const pg of pages) {
+        const cx = pg.x + pg.width / 2, cy = pg.y + pg.height / 2;
+        tryPt(cx, cy, 'Page center');
+        tryX(pg.x, 'Page left'); tryX(pg.x + pg.width, 'Page right'); tryX(cx, 'Page center');
+        tryY(pg.y, 'Page top'); tryY(pg.y + pg.height, 'Page bottom'); tryY(cy, 'Page center');
+      }
+    }
+
+    if (sc.bbox && state.allBBoxes) {
+      for (const [id, b] of Object.entries(state.allBBoxes)) {
+        if (excl.has(id) || !b) continue;
+        const x1 = b.x + b.width, y1 = b.y + b.height;
+        const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+        tryPt(b.x, b.y, 'Corner'); tryPt(x1, b.y, 'Corner');
+        tryPt(b.x, y1, 'Corner'); tryPt(x1, y1, 'Corner');
+        tryPt(cx, cy, 'Center');
+        tryX(b.x, 'Edge'); tryX(x1, 'Edge'); tryX(cx, 'Center');
+        tryY(b.y, 'Edge'); tryY(y1, 'Edge'); tryY(cy, 'Center');
+      }
+    }
+
+    if (sc.nodes && state.nodeSubpaths.length) {
+      for (const sub of state.nodeSubpaths) {
+        for (const n of sub.nodes) tryPt(n.x, n.y, 'Node');
+      }
+    }
+
+    if (sc.grid && state.gridStep > 0) {
+      const gx = Math.round(docX / state.gridStep) * state.gridStep;
+      const gy = Math.round(docY / state.gridStep) * state.gridStep;
+      if (Math.hypot(gx - docX, gy - docY) < bestPtDist) {
+        bestPt = { x: gx, y: gy, label: 'Grid' };
+      }
+    }
+
+    if (bestPt) {
+      state.snapIndicator = { snapped: true, x: bestPt.x, y: bestPt.y, hasAlignX: false, hasAlignY: false, label: bestPt.label };
+      return { x: bestPt.x, y: bestPt.y };
+    }
+    if (bestX || bestY) {
+      const rx = bestX ? bestX.x : docX;
+      const ry = bestY ? bestY.y : docY;
+      state.snapIndicator = {
+        snapped: true, x: rx, y: ry,
+        hasAlignX: Boolean(bestX), alignX: bestX ? bestX.x : 0,
+        hasAlignY: Boolean(bestY), alignY: bestY ? bestY.y : 0,
+        label: bestX ? bestX.label : bestY.label,
+      };
+      return { x: rx, y: ry };
+    }
+    state.snapIndicator = null;
+    return { x: docX, y: docY };
   }
 
   function resizeCanvases() {
@@ -963,26 +1025,87 @@ export function initCanvas(actions) {
     ctx.restore();
   }
 
-  // Instant 60fps main-thread overlay repaint using last cached Worker ImageData
+  function paintGpuCameraPreview() {
+    if (!frameCam.valid || frameCanvas.width === 0 || frameCanvas.height === 0) {
+      redrawOverlays();
+      return;
+    }
+    ctx.save();
+    ctx.fillStyle = '#25272c';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const scale = state.zoom / frameCam.zoom;
+    const tx = state.panX - frameCam.panX * scale;
+    const ty = state.panY - frameCam.panY * scale;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'low';
+    ctx.drawImage(frameCanvas, tx, ty, frameCam.w * scale, frameCam.h * scale);
+    ctx.restore();
+    drawOverlays();
+    drawRulers();
+
+    const zSel = document.getElementById('status-zoom-select');
+    const pct = Math.round(state.zoom * 100);
+    const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
+    if (match) zSel.value = match.value;
+  }
+
+  function scheduleDebouncedSharpRender(delayMs = 95) {
+    if (sharpRenderTimer) clearTimeout(sharpRenderTimer);
+    sharpRenderTimer = setTimeout(() => {
+      sharpRenderTimer = null;
+      render(null, 1.0);
+    }, delayMs);
+  }
+
+  // Instant 60–120fps main-thread overlay repaint using cached offscreen GPU canvas
   function redrawOverlays() {
-    if (state.lastFrameImageData && state.lastFrameW === canvas.width && state.lastFrameH === canvas.height) {
+    if (frameCam.valid && frameCanvas.width > 0 && frameCanvas.height > 0) {
+      const sameCam = Math.abs(frameCam.panX - state.panX) < 0.01 &&
+        Math.abs(frameCam.panY - state.panY) < 0.01 &&
+        Math.abs(frameCam.zoom - state.zoom) < 1e-5;
+      if (sameCam) {
+        ctx.imageSmoothingEnabled = frameCanvas.width !== canvas.width;
+        ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height);
+      } else {
+        paintGpuCameraPreview();
+        return;
+      }
+    } else if (state.lastFrameImageData && state.lastFrameW === canvas.width && state.lastFrameH === canvas.height) {
       ctx.putImageData(state.lastFrameImageData, 0, 0);
     }
     drawOverlays();
     drawRulers();
   }
 
-  function render(dirtyRect = null) {
+  function render(dirtyRect = null, renderScale = 1.0) {
     if (!state.engine || !state.engine.ready) return;
+    if (renderScale >= 1.0 && sharpRenderTimer) {
+      clearTimeout(sharpRenderTimer);
+      sharpRenderTimer = null;
+    }
     resizeCanvases();
     const w = canvas.width;
     const h = canvas.height;
-    const canDirty = Boolean(dirtyRect && state.lastFrameImageData && state.lastFrameW === w && state.lastFrameH === h);
+    const sc = Math.max(0.25, Math.min(1.0, renderScale));
+    const canDirty = Boolean(sc === 1.0 && dirtyRect && state.lastFrameImageData && state.lastFrameW === w && state.lastFrameH === h && frameCanvas.width === w && frameCanvas.height === h);
+
     state.engine.scheduleRender(w, h, state.panX, state.panY, state.zoom, state.checkerboard, (frame) => {
       const rgba = new Uint8ClampedArray(frame.rgba);
       if (frame.fullW === canvas.width && frame.fullH === canvas.height) {
-        if (frame.isDirty && state.lastFrameImageData && state.lastFrameW === frame.fullW && state.lastFrameH === frame.fullH) {
-          // Patch dirty sub-rectangle into cached full-frame ImageData
+        if (frame.renderScale < 1.0) {
+          // Half-res interactive frame: upload tiny surface to offscreen canvas & GPU-upscale
+          if (frameCanvas.width !== frame.surfW || frameCanvas.height !== frame.surfH) {
+            frameCanvas.width = frame.surfW;
+            frameCanvas.height = frame.surfH;
+          }
+          frameCtx.putImageData(new ImageData(rgba, frame.surfW, frame.surfH), 0, 0);
+          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          ctx.imageSmoothingEnabled = true;
+          ctx.drawImage(frameCanvas, 0, 0, canvas.width, canvas.height);
+          // Recycle half-res buffer immediately back to Worker (zero-GC!)
+          state.engine.recycleBuffer(frame.rgba);
+        } else if (frame.isDirty && state.lastFrameImageData && state.lastFrameW === frame.fullW && state.lastFrameH === frame.fullH) {
+          // Patch dirty sub-rectangle into cached full-frame ImageData + GPU frameCanvas
           const dst = state.lastFrameImageData.data;
           const rowBytes = frame.w * 4;
           for (let row = 0; row < frame.h; row++) {
@@ -990,24 +1113,44 @@ export function initCanvas(actions) {
             dst.set(rgba.subarray(row * rowBytes, (row + 1) * rowBytes), dstOff);
           }
           state.lastFrameRgba = dst;
-          ctx.putImageData(state.lastFrameImageData, 0, 0);
+          if (frameCanvas.width !== frame.fullW || frameCanvas.height !== frame.fullH) {
+            frameCanvas.width = frame.fullW;
+            frameCanvas.height = frame.fullH;
+          }
+          frameCtx.putImageData(new ImageData(rgba, frame.w, frame.h), frame.x, frame.y);
+          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          ctx.drawImage(frameCanvas, 0, 0);
+          state.engine.recycleBuffer(frame.rgba);
         } else {
+          // Full sharp 1.0 frame (keep lastFrameImageData for eyedropper / paint bucket / dirty-rect patching)
+          const oldBuf = state.lastFrameImageData?.data?.buffer;
           state.lastFrameRgba = rgba;
           state.lastFrameW = frame.fullW;
           state.lastFrameH = frame.fullH;
           state.lastFrameImageData = new ImageData(rgba, frame.fullW, frame.fullH);
-          ctx.putImageData(state.lastFrameImageData, 0, 0);
+          if (frameCanvas.width !== frame.fullW || frameCanvas.height !== frame.fullH) {
+            frameCanvas.width = frame.fullW;
+            frameCanvas.height = frame.fullH;
+          }
+          frameCtx.putImageData(state.lastFrameImageData, 0, 0);
+          frameCam = { panX: frame.panX, panY: frame.panY, zoom: frame.zoom, w: frame.fullW, h: frame.fullH, valid: true };
+          ctx.drawImage(frameCanvas, 0, 0);
+          if (oldBuf && oldBuf !== frame.rgba) state.engine.recycleBuffer(oldBuf);
         }
+      } else {
+        state.engine.recycleBuffer(frame.rgba);
       }
+
       drawOverlays();
       drawRulers();
 
-      document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms${frame.isDirty ? ' ⚡' : ''}`;
+      const tag = frame.renderScale < 1.0 ? ' ½×' : (frame.isDirty ? ' ⚡' : '');
+      document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms${tag}`;
       const zSel = document.getElementById('status-zoom-select');
       const pct = Math.round(state.zoom * 100);
       const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
       if (match) zSel.value = match.value;
-    }, canDirty ? dirtyRect : null);
+    }, canDirty ? dirtyRect : null, sc);
   }
 
   function fitPage() {
@@ -1801,14 +1944,14 @@ export function initCanvas(actions) {
           moved: false,
           toggleRotateOnClick: alreadySingle && !e.shiftKey,
         };
-        await state.refreshUI();
+        await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
         redrawOverlays();
       } else {
         if (!e.shiftKey) state.selectedIds = [];
         state.selectMode = 'scale';
         state.rotationPivot = null;
         drag = { kind: 'marquee', startX: sx, startY: sy, curX: sx, curY: sy };
-        await state.refreshUI();
+        await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
         redrawOverlays();
       }
     }
@@ -1837,7 +1980,9 @@ export function initCanvas(actions) {
         state.panX = midX - ((pinchState.midX - pinchState.origPanX) / pinchState.origZoom) * nz;
         state.panY = midY - ((pinchState.midY - pinchState.origPanY) / pinchState.origZoom) * nz;
         state.zoom = nz;
-        render();
+        // 120fps instant GPU transform preview + debounced sharp Cairo re-render!
+        paintGpuCameraPreview();
+        scheduleDebouncedSharpRender(95);
         return;
       }
       if (blockUntilTouchesClear || activeTouches.size > 1) return;
@@ -1920,7 +2065,8 @@ export function initCanvas(actions) {
     if (drag.kind === 'pan') {
       state.panX = drag.origPanX + (sx - drag.startX);
       state.panY = drag.origPanY + (sy - drag.startY);
-      render();
+      paintGpuCameraPreview();
+      scheduleDebouncedSharpRender(90);
     } else if (drag.kind === 'measure') {
       measureLine.x2 = rawDx;
       measureLine.y2 = rawDy;
@@ -1992,10 +2138,10 @@ export function initCanvas(actions) {
         b.y = h.ay + (b.y - h.ay) * scaleY;
         b.width *= scaleX;
         b.height *= scaleY;
-        render();
+        render(null, 0.5);
       }
     } else if (drag.kind === 'drag-pivot') {
-      const sn = await smartSnap(rawDx, rawDy, []);
+      const sn = smartSnap(rawDx, rawDy, []);
       state.rotationPivot = { x: sn.x, y: sn.y };
       drag.moved = true;
       redrawOverlays();
@@ -2008,7 +2154,7 @@ export function initCanvas(actions) {
         for (const id of state.selectedIds) {
           state.engine.call('rotateObjectAbout', id, deg, drag.pivDoc.x, drag.pivDoc.y, false);
         }
-        render();
+        render(null, 0.5);
       }
     } else if (drag.kind === 'skew') {
       const h = drag.handle;
@@ -2025,7 +2171,7 @@ export function initCanvas(actions) {
         for (const id of state.selectedIds) {
           state.engine.call('skewObjectAbout', id, sxDeg, syDeg, h.anchorX, h.anchorY, false);
         }
-        render();
+        render(null, 0.5);
       }
     } else if (drag.kind === 'shape-handle') {
       const cur = drag.cur;
@@ -2050,7 +2196,7 @@ export function initCanvas(actions) {
         state.activeShapeParams = { ...cur };
         drag.moved = true;
         state.engine.call('setRectParams', drag.id, cur.x, cur.y, cur.width, cur.height, cur.rx, false);
-        render();
+        render(null, 0.5);
       } else if (cur.kind === 'circle' || cur.kind === 'ellipse') {
         if (drag.handleId === 'ell-r') {
           cur.rx = Math.max(2, Math.abs(rawDx - cur.cx));
@@ -2062,7 +2208,7 @@ export function initCanvas(actions) {
         state.activeShapeParams = { ...cur };
         drag.moved = true;
         state.engine.call('setEllipseParams', drag.id, cur.cx, cur.cy, cur.rx, cur.ry, false);
-        render();
+        render(null, 0.5);
       }
     } else if (drag.kind === 'bend-segment') {
       const sub = state.nodeSubpaths[drag.subIdx];
@@ -2086,7 +2232,7 @@ export function initCanvas(actions) {
         state.nodeEditId = newId;
         state.selectedIds = [newId];
       }
-      render();
+      render(null, 0.5);
     } else if (drag.kind === 'node-drag') {
       const sn = await smartSnap(rawDx, rawDy, state.nodeEditId ? [state.nodeEditId] : []);
       if (drag.part === 'anchor') {
@@ -2120,7 +2266,7 @@ export function initCanvas(actions) {
         state.nodeEditId = newId;
         state.selectedIds = [newId];
       }
-      render();
+      render(null, 0.5);
     } else if (drag.kind === 'grad-p1' || drag.kind === 'grad-p2' || drag.kind === 'grad-center' || drag.kind === 'grad-radius' || drag.kind === 'grad-stop') {
       const g = state.activeGradient;
       if (!g) return;
@@ -2149,7 +2295,7 @@ export function initCanvas(actions) {
       }
       drag.moved = true;
       await pushActiveGradient(false);
-      render();
+      render(null, 0.5);
     } else if (drag.kind === 'grad-new') {
       drag.dx1 = rawDx;
       drag.dy1 = rawDy;
@@ -2357,6 +2503,7 @@ export function initCanvas(actions) {
 
     if (finished.kind === 'pan') {
       canvas.style.cursor = state.tool === 'pan' ? 'grab' : 'default';
+      render(null, 1.0);
     } else if (finished.kind === 'move-guide') {
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
@@ -2377,13 +2524,14 @@ export function initCanvas(actions) {
         await state.refreshUI();
       } else if (finished.toggleRotateOnClick) {
         state.selectMode = state.selectMode === 'scale' ? 'rotate' : 'scale';
-        await state.refreshUI();
+        await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
         redrawOverlays();
       }
     } else if (finished.kind === 'scale' && finished.moved) {
       await state.engine.call('commitUndo', 'Scale object');
       state.recordHistory('Scale object');
       await state.refreshUI();
+      render(null, 1.0);
     } else if (finished.kind === 'drag-pivot') {
       state.setStatus('Moved rotation center (+). Shift+Click crosshair to reset to center.');
       redrawOverlays();
@@ -2391,10 +2539,12 @@ export function initCanvas(actions) {
       await state.engine.call('commitUndo', 'Rotate object');
       state.recordHistory('Rotate object');
       await state.refreshUI();
+      render(null, 1.0);
     } else if (finished.kind === 'skew' && finished.moved) {
       await state.engine.call('commitUndo', 'Skew object');
       state.recordHistory('Skew object');
       await state.refreshUI();
+      render(null, 1.0);
     } else if (finished.kind === 'shape-handle' && finished.moved) {
       const cur = finished.cur;
       if (cur.kind === 'rect') {
@@ -2415,6 +2565,7 @@ export function initCanvas(actions) {
       await state.engine.call('commitUndo', 'Edit path nodes');
       state.recordHistory('Edit path nodes');
       await state.refreshUI();
+      render(null, 1.0);
     } else if (finished.kind === 'node-marquee') {
       const x0 = Math.min(finished.startX, finished.curX), x1 = Math.max(finished.startX, finished.curX);
       const y0 = Math.min(finished.startY, finished.curY), y1 = Math.max(finished.startY, finished.curY);
@@ -2621,7 +2772,9 @@ export function initCanvas(actions) {
     state.panX = mx - ((mx - state.panX) / state.zoom) * nz;
     state.panY = my - ((my - state.panY) / state.zoom) * nz;
     state.zoom = nz;
-    render();
+    // Instant 120fps GPU zoom preview + debounced sharp Cairo re-render!
+    paintGpuCameraPreview();
+    scheduleDebouncedSharpRender(85);
   }, { passive: false });
 
   window.addEventListener('keydown', (e) => {
