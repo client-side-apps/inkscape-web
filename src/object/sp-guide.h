@@ -89,7 +89,9 @@ protected:
     void set(SPAttr key, const char* value) override;
 
     char* label;
+#ifndef INKSCAPE_HEADLESS_WASM
     std::vector<CanvasItemPtr<Inkscape::CanvasItemGuideLine>> views; // See display/control/guideline.h.
+#endif
     bool locked;
     Geom::Point normal_to_line;
     Geom::Point point_on_line;

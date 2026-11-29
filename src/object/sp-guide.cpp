@@ -24,7 +24,9 @@
 #include <glibmm/i18n.h>
 
 #include "attributes.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop-events.h"
+#endif
 #include "document-undo.h"
 #include "page-manager.h"
 #include "sp-namedview.h"
@@ -32,7 +34,9 @@
 
 #include "colors/color.h"
 #include "colors/manager.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "display/control/canvas-item-guideline.h"
+#endif
 #include "object/sp-page.h"
 #include "svg/svg.h"
 #include "util/numeric/converters.h"
@@ -57,9 +61,11 @@ SPGuide::~SPGuide() = default;
 void SPGuide::setColor(guint32 color)
 {
     this->color = color;
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         view->set_stroke(color);
     }
+#endif
 }
 
 void SPGuide::build(SPDocument *document, Inkscape::XML::Node *repr)
@@ -78,7 +84,9 @@ void SPGuide::build(SPDocument *document, Inkscape::XML::Node *repr)
 
 void SPGuide::release()
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     views.clear();
+#endif
 
     if (this->document) {
         // Unregister ourselves
@@ -304,6 +312,7 @@ void sp_guide_delete_all_guides(SPDocument *doc)
 // Actually, create a new guide.
 void SPGuide::showSPGuide(Inkscape::CanvasItemGroup *group)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     Glib::ustring ulabel = (label?label:"");
     auto item = new Inkscape::CanvasItemGuideLine(group, ulabel, point_on_line, normal_to_line);
     item->set_stroke(color);
@@ -317,18 +326,22 @@ void SPGuide::showSPGuide(Inkscape::CanvasItemGroup *group)
     dot->connect_event(dot_handler);
 
     views.emplace_back(item);
+#endif
 }
 
 void SPGuide::showSPGuide()
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         view->set_visible(true);
     }
+#endif
 }
 
 // Actually deleted guide from a particular canvas.
 void SPGuide::hideSPGuide(Inkscape::UI::Widget::Canvas *canvas)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     g_assert(canvas != nullptr);
     for (auto it = views.begin(); it != views.end(); ++it) {
         if (canvas == (*it)->get_canvas()) { // A guide can be displayed on more than one desktop with the same document.
@@ -338,17 +351,21 @@ void SPGuide::hideSPGuide(Inkscape::UI::Widget::Canvas *canvas)
     }
 
     assert(false);
+#endif
 }
 
 void SPGuide::hideSPGuide()
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         view->set_visible(false);
     }
+#endif
 }
 
 void SPGuide::sensitize(Inkscape::UI::Widget::Canvas *canvas, bool sensitive)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     g_assert(canvas != nullptr);
 
     for (auto &view : views) {
@@ -359,6 +376,7 @@ void SPGuide::sensitize(Inkscape::UI::Widget::Canvas *canvas, bool sensitive)
     }
 
     assert(false);
+#endif
 }
 
 /**
@@ -372,9 +390,11 @@ void SPGuide::moveto(Geom::Point const point_on_line, bool const commit)
         return;
     }
 
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         view->set_origin(point_on_line);
     }
+#endif
 
     /* Calling Inkscape::XML::Node::setAttributePoint must precede calling sp_item_notify_moveto in the commit
        case, so that the guide's new position is available for sp_item_rm_unsatisfied_cns. */
@@ -416,9 +436,11 @@ void SPGuide::set_normal(Geom::Point const normal_to_line, bool const commit)
     if(this->locked) {
         return;
     }
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         view->set_normal(normal_to_line);
     }
+#endif
 
     /* Calling sp_repr_set_svg_point must precede calling sp_item_notify_moveto in the commit
        case, so that the guide's new position is available for sp_item_rm_unsatisfied_cns. */
@@ -439,9 +461,11 @@ void SPGuide::set_color(const unsigned r, const unsigned g, const unsigned b, bo
 {
     this->color = (r << 24) | (g << 16) | (b << 8) | 0x7f;
 
+#ifndef INKSCAPE_HEADLESS_WASM
     if (! views.empty()) {
         views[0]->set_stroke(color);
     }
+#endif
 
     if (commit) {
         std::ostringstream os;
@@ -454,9 +478,11 @@ void SPGuide::set_color(const unsigned r, const unsigned g, const unsigned b, bo
 void SPGuide::set_locked(const bool locked, bool const commit)
 {
     this->locked = locked;
+#ifndef INKSCAPE_HEADLESS_WASM
     if ( !views.empty() ) {
         views[0]->set_locked(locked);
     }
+#endif
 
     if (commit) {
         setAttribute("inkscape:locked", locked ? "true" : "false");
@@ -465,9 +491,11 @@ void SPGuide::set_locked(const bool locked, bool const commit)
 
 void SPGuide::set_label(const char* label, bool const commit)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (!views.empty()) {
         views[0]->set_label(label ? label : "");
     }
+#endif
 
     if (commit) {
         //XML Tree being used directly while it shouldn't be

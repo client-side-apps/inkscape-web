@@ -24,6 +24,7 @@ namespace GC {
 
 namespace {
 
+#ifndef INKSCAPE_NO_BOEHM_GC
 #if GC_VERSION_MAJOR >= 8 and GC_VERSION_MINOR >=3
 void display_warning(const char *msg, GC_word arg) {
     g_warning(msg, arg);
@@ -85,6 +86,7 @@ int debug_general_register_disappearing_link(void **p_ptr, void const *base) {
     return GC_general_register_disappearing_link(p_ptr, const_cast<char *>(real_base));
 #endif
 }
+#endif // INKSCAPE_NO_BOEHM_GC
 
 void dummy_do_init() {}
 
@@ -115,6 +117,7 @@ void dummy_enable() {}
 
 void dummy_disable() {}
 
+#ifndef INKSCAPE_NO_BOEHM_GC
 Ops enabled_ops = {
     &do_init,
     &GC_malloc,
@@ -154,6 +157,7 @@ Ops debug_ops = {
     &GC_disable,
     &GC_debug_free
 };
+#endif // INKSCAPE_NO_BOEHM_GC
 
 Ops disabled_ops = {
     &dummy_do_init,
@@ -181,6 +185,9 @@ public:
 };
 
 Ops const &get_ops() {
+#ifdef INKSCAPE_NO_BOEHM_GC
+    return disabled_ops;
+#else
     char *mode_string=std::getenv("_INKSCAPE_GC");
     if (mode_string) {
         if (!std::strcmp(mode_string, "enable")) {
@@ -195,6 +202,7 @@ Ops const &get_ops() {
     } else {
         return enabled_ops;
     }
+#endif
 }
 
 void die_because_not_initialized() {
@@ -274,12 +282,16 @@ Ops Core::_ops = {
 };
 
 void Core::init() {
+#ifdef INKSCAPE_NO_BOEHM_GC
+    _ops = disabled_ops;
+#else
     try {
         _ops = get_ops();
     } catch (InvalidGCModeError &e) {
         g_warning("%s; enabling normal collection", e.what());
         _ops = enabled_ops;
     }
+#endif
 
     _ops.do_init();
 }
@@ -298,10 +310,12 @@ bool collection_task() {
 }
 
 void request_early_collection() {
+#ifndef INKSCAPE_NO_BOEHM_GC
     if (!collection_requested) {
         collection_requested=true;
         Glib::signal_idle().connect(sigc::ptr_fun(&collection_task));
     }
+#endif
 }
 
 }

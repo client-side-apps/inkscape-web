@@ -11,8 +11,10 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #include <stop_token>
 #include <thread>
+#endif
 #include <vector>
 
 namespace Inkscape {
@@ -88,11 +90,16 @@ public:
 
     int size() const
     {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        return 1;
+#else
         // The calling thread participates in the dispatch
         return _threads.size() + 1;
+#endif
     }
 
 private:
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     void thread_func(std::stop_token const &stop_token, local_id id);
     void execute_batch(std::unique_lock<std::mutex> &lk, local_id id, int thread_count);
 
@@ -106,6 +113,7 @@ private:
     std::condition_variable _completed_cv;
     dispatch_func _function;
     std::vector<std::jthread> _threads;
+#endif
 };
 
 } // namespace Inkscape

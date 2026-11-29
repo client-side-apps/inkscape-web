@@ -22,17 +22,23 @@
 
 #include <2geom/transforms.h>
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include <gtkmm/window.h>
+#endif
 
 #include "attributes.h"
 #include "colors/manager.h"
 #include "conn-avoid-ref.h" // for defaultConnSpacing.
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "document-undo.h"
 #include "document.h"
 #include "enums.h"
 #include "event-log.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "inkscape-window.h"
+#endif
 #include "layer-manager.h"
 #include "page-manager.h"
 #include "preferences.h"
@@ -44,10 +50,12 @@
 
 #include "actions/actions-canvas-snapping.h"
 #include "display/control/canvas-page.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/monitor.h"
 #include "ui/widget/canvas.h"
 #include "ui/widget/canvas-grid.h"
 #include "ui/widget/desktop-widget.h"
+#endif
 #include "util/units.h"
 
 using Inkscape::DocumentUndo;
@@ -122,11 +130,15 @@ void SPNamedView::build(SPDocument *document, Inkscape::XML::Node *repr) {
     }
 
     _page_added = document->getPageManager().connectPagesChanged([this](SPPage *page){
+#ifndef INKSCAPE_HEADLESS_WASM
         if (page) { // Page being added
             for (auto view : views) {
                 page->showPage(view->getCanvasPagesBg(), view->getCanvasPagesFg());
             }
         }
+#else
+        (void)page;
+#endif
         updateViewPort();
     });
 }
@@ -139,9 +151,11 @@ void SPNamedView::release() {
 }
 
 void SPNamedView::set_clip_to_page(SPDesktop* desktop, bool enable) {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (desktop) {
         desktop->getCanvas()->set_clip_to_page_mode(enable);
     }
+#endif
 }
 
 static auto const default_desk_color = Inkscape::Colors::Color{0xd1d1d1, false};
@@ -168,6 +182,7 @@ Inkscape::Colors::Color SPNamedView::getGuideHiColor() const
 }
 
 void SPNamedView::set_desk_color(SPDesktop* desktop) {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (desktop) {
         auto dkcolor = getDeskColor();
         dkcolor.setOpacity(desk_checkerboard ? 0.0 : 1.0);
@@ -175,6 +190,7 @@ void SPNamedView::set_desk_color(SPDesktop* desktop) {
         // Update pages, whose colours sometimes change whe the desk color changes.
         document->getPageManager().setDefaultAttributes(_viewport.get());
     }
+#endif
 }
 
 void SPNamedView::modified(unsigned int flags)
@@ -203,6 +219,7 @@ void SPNamedView::modified(unsigned int flags)
         updateGrids();
     }
 
+#ifndef INKSCAPE_HEADLESS_WASM
     // Add desk color and checkerboard pattern to desk view
     for (auto desktop : views) {
         set_desk_color(desktop);
@@ -211,6 +228,7 @@ void SPNamedView::modified(unsigned int flags)
             desktop->getCanvas()->set_antialiasing_enabled(antialias_rendering);
         }
     }
+#endif
 
     for (auto child : childList(false)) {
         if ((flags & SP_OBJECT_FLAGS_ALL) || (child->mflags & (SP_OBJECT_MODIFIED_FLAG | SP_OBJECT_CHILD_MODIFIED_FLAG))) {
@@ -452,6 +470,7 @@ void SPNamedView::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *r
             g->setHiColor(getGuideHiColor().toRGBA());
             g->readAttr(SPAttr::INKSCAPE_COLOR);
 
+#ifndef INKSCAPE_HEADLESS_WASM
             if (editable) {
                 for(auto view : views) {
                     g->SPGuide::showSPGuide(view->getCanvasGuides());
@@ -463,6 +482,7 @@ void SPNamedView::child_added(Inkscape::XML::Node *child, Inkscape::XML::Node *r
                     setShowGuideSingle(g);
                 }
             }
+#endif
         }
     }
 }
@@ -515,6 +535,7 @@ Inkscape::XML::Node* SPNamedView::write(Inkscape::XML::Document *xml_doc, Inksca
 
 void SPNamedView::show(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto guide : guides) {
         guide->showSPGuide( desktop->getCanvasGuides() );
 
@@ -538,6 +559,7 @@ void SPNamedView::show(SPDesktop *desktop)
     }
 
     views.push_back(desktop);
+#endif
 }
 
 /*
@@ -545,6 +567,7 @@ void SPNamedView::show(SPDesktop *desktop)
  */
 void sp_namedview_window_from_document(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     SPNamedView *nv = desktop->getNamedView();
     Inkscape::Preferences *prefs = Inkscape::Preferences::get();
     int window_geometry = prefs->getInt("/options/savewindowgeometry/value", PREFS_WINDOW_GEOMETRY_NONE);
@@ -615,6 +638,7 @@ void sp_namedview_window_from_document(SPDesktop *desktop)
 
     // Cancel any history of transforms up to this point (must be before call to zoom).
     desktop->clear_transform_history();
+#endif
 }
 
 /*
@@ -622,6 +646,7 @@ void sp_namedview_window_from_document(SPDesktop *desktop)
  */
 void sp_namedview_zoom_and_view_from_document(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     SPNamedView *nv = desktop->getNamedView();
     if (nv->zoom != 0 && nv->zoom != HUGE_VAL && !std::isnan(nv->zoom)
         && nv->cx != HUGE_VAL && !std::isnan(nv->cx)
@@ -640,10 +665,12 @@ void sp_namedview_zoom_and_view_from_document(SPDesktop *desktop)
         }
         desktop->rotate_absolute_keep_point(p, Geom::rad_from_deg(nv->rotation));
     }
+#endif
 }
 
 void sp_namedview_update_layers_from_document (SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     SPObject *layer = nullptr;
     SPDocument *document = desktop->doc();
     SPNamedView *nv = desktop->getNamedView();
@@ -668,10 +695,12 @@ void sp_namedview_update_layers_from_document (SPDesktop *desktop)
 
     // FIXME: find a better place to do this
     document->get_event_log()->updateUndoVerbs();
+#endif
 }
 
 void sp_namedview_document_from_window(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     Inkscape::Preferences *prefs = Inkscape::Preferences::get();
     int window_geometry = prefs->getInt("/options/savewindowgeometry/value", PREFS_WINDOW_GEOMETRY_NONE);
     bool save_geometry_in_file = window_geometry == PREFS_WINDOW_GEOMETRY_FILE;
@@ -698,10 +727,12 @@ void sp_namedview_document_from_window(SPDesktop *desktop)
     }
 
     view->setAttribute("inkscape:current-layer", desktop->layerManager().currentLayer()->getId());
+#endif
 }
 
 void SPNamedView::hide(SPDesktop const *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     g_assert(desktop != nullptr);
     g_assert(std::find(views.begin(),views.end(),desktop)!=views.end());
     for (auto guide : guides) {
@@ -715,6 +746,7 @@ void SPNamedView::hide(SPDesktop const *desktop)
         page->hidePage(desktop->getCanvas());
     }
     views.erase(std::remove(views.begin(),views.end(),desktop),views.end());
+#endif
 }
 
 /**
@@ -742,6 +774,7 @@ void SPNamedView::setDefaultAttribute(std::string attribute, std::string prefere
 
 void SPNamedView::activateGuides(void* desktop, bool active)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     g_assert(desktop != nullptr);
     g_assert(std::find(views.begin(),views.end(),desktop)!=views.end());
 
@@ -749,6 +782,7 @@ void SPNamedView::activateGuides(void* desktop, bool active)
     for(auto & guide : guides) {
         guide->sensitize(dt->getCanvas(), active);
     }
+#endif
 }
 
 gchar const *SPNamedView::getName() const
@@ -952,9 +986,11 @@ void SPNamedView::translateGrids(Geom::Translate const &tr) {
 }
 
 void SPNamedView::scrollAllDesktops(double dx, double dy) {
+#ifndef INKSCAPE_HEADLESS_WASM
     for(auto & view : views) {
         view->scroll_relative_in_svg_coords(dx, dy);
     }
+#endif
 }
 
 void SPNamedView::change_color(SPAttr color_key, SPAttr opacity_key, Inkscape::Colors::Color const &color) {

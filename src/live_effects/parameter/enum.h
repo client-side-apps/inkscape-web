@@ -14,8 +14,12 @@
 
 #include "live_effects/effect.h"
 #include "live_effects/parameter/parameter.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/icon-names.h"
 #include "ui/widget/registered-enums.h"
+#else
+#include "util/enums.h"
+#endif
 
 namespace Inkscape::LivePathEffect {
 
@@ -41,6 +45,7 @@ public:
     EnumParam& operator=(const EnumParam&) = delete;
 
     Gtk::Widget * param_newWidget() override {
+#ifndef INKSCAPE_HEADLESS_WASM
         auto const regenum = Gtk::make_managed<Inkscape::UI::Widget::RegisteredEnum<E>>(param_label, param_tooltip,
                        param_key, *enumdataconv, *param_wr, param_effect->getRepr(), param_effect->getSPDoc(), sorted);
         regenum->set_active_by_id(value);
@@ -48,6 +53,9 @@ public:
         regenum->combobox()->signal_changed().connect(sigc::mem_fun (*this, &EnumParam::_on_change_combo));
         regenum->set_undo_parameters(RC_("Undo", "Change enumeration parameter"), INKSCAPE_ICON("dialog-path-effects"));
         return regenum;
+#else
+        return nullptr;
+#endif
     };
 
     void _on_change_combo() { param_effect->refresh_widgets = true; }

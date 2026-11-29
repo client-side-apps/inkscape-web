@@ -16,7 +16,9 @@
 #include <array>
 
 #include "cairo-utils.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "control/canvas-item-drawing.h"
+#endif
 #include "drawing-context.h"
 #include "nr-filter-gaussian.h"
 #include "nr-filter-types.h"

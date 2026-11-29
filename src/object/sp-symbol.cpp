@@ -20,7 +20,9 @@
 #include <2geom/pathvector.h>
 
 #include "attributes.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "document.h"
 #include "inkscape.h"
 #include "layer-manager.h"
@@ -130,10 +132,13 @@ void SPSymbol::unSymbol()
     // Create new <g> and insert in current layer
     Inkscape::XML::Node *group = xml_doc->createElement("svg:g");
     //TODO: Better handle if no desktop, currently go to defs without it
+#ifndef INKSCAPE_HEADLESS_WASM
     SPDesktop *desktop = SP_ACTIVE_DESKTOP;
     if(desktop && desktop->doc() == doc) {
         desktop->layerManager().currentLayer()->getRepr()->appendChild(group);
-    } else {
+    } else
+#endif
+    {
         parent->getRepr()->appendChild(group);
     }
 

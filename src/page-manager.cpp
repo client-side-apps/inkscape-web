@@ -12,7 +12,9 @@
 #include <glibmm/i18n.h>
 #include "attributes.h"
 #include "colors/manager.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "display/control/canvas-page.h"
 #include "document.h"
 #include "extension/template.h"
@@ -647,6 +649,7 @@ Geom::OptRect PageManager::getDesktopRect() const
  */
 void PageManager::zoomToPage(SPDesktop *desktop, SPPage *page, bool width_only)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     Geom::Rect rect = page ? page->getDesktopRect() : *(_document->preferredBounds());
     if (rect.minExtent() < 1.0)
         return;
@@ -655,6 +658,7 @@ void PageManager::zoomToPage(SPDesktop *desktop, SPPage *page, bool width_only)
     } else {
         desktop->set_display_area(rect, 10);
     }
+#endif
 }
 
 /**
@@ -662,8 +666,10 @@ void PageManager::zoomToPage(SPDesktop *desktop, SPPage *page, bool width_only)
  */
 void PageManager::centerToPage(SPDesktop *desktop, SPPage *page)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     Geom::Rect rect = page ? page->getDesktopRect() : *(_document->preferredBounds());
     desktop->set_display_center(rect);
+#endif
 }
 
 /**
@@ -788,7 +794,11 @@ std::vector<SPItem *> PageManager::getOverlappingItems(SPDesktop *desktop, SPPag
         return page->getOverlappingItems(hidden, in_bleed, in_layers);
     }
     auto doc_rect = _document->preferredBounds();
+#ifndef INKSCAPE_HEADLESS_WASM
     return _document->getItemsPartiallyInBox(desktop->dkey, *doc_rect, true, true, true, false, in_layers);
+#else
+    return _document->getItemsPartiallyInBox(0, *doc_rect, true, true, true, false, in_layers);
+#endif
 }
 
 /**

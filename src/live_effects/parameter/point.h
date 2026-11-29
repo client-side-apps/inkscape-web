@@ -17,7 +17,9 @@
 
 #include "display/control/canvas-item-enums.h"
 #include "live_effects/parameter/parameter.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/widget/registered-widget.h"
+#endif
 
 namespace Gtk {
 class GestureClick;

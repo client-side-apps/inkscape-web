@@ -23,8 +23,10 @@
 #include "display/cairo-utils.h"
 #include "display/cairo-templates.h"
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "display/control/canvas-item-drawing.h"
 #include "ui/widget/canvas.h" // Mark area for redrawing.
+#endif
 
 #include "nr-filter.h"
 #include "style.h"

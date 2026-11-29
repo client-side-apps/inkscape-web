@@ -21,11 +21,15 @@
 #include "drawing.h"
 #include "drawing-context.h"
 #include "drawing-shape.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "control/canvas-item-drawing.h"
+#endif
 
 #include "helper/geom.h"
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/widget/canvas.h" // Canvas area
+#endif
 
 namespace Inkscape {
 

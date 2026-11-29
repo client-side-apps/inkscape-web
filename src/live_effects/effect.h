@@ -13,6 +13,7 @@
 #include "parameter/bool.h"
 #include "parameter/hidden.h"
 #include "ui/widget/registry.h"
+#include "util-string/context-string.h"
 #include <2geom/forward.h>
 #include <glibmm/ustring.h>
 #include <iostream>

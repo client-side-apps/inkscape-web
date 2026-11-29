@@ -19,7 +19,9 @@
 
 #include "attributes.h"
 #include "box3d.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "document-undo.h"
 #include "perspective-line.h"
 #include "sp-defs.h"
@@ -28,7 +30,9 @@
 
 #include "svg/stringstream.h"
 #include "ui/icon-names.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/tools/box3d-tool.h"
+#endif
 #include "util/units.h"
 #include "xml/node.h"
 #include "xml/node-observer.h"
@@ -174,6 +178,7 @@ void Persp3D::set(SPAttr key, gchar const *value) {
         }
     }
 
+#ifndef INKSCAPE_HEADLESS_WASM
     // FIXME: Is this the right place for resetting the draggers? PROBABLY NOT!
     if (!SP_ACTIVE_DESKTOP) {
         // Maybe in commandline mode.
@@ -187,6 +192,7 @@ void Persp3D::set(SPAttr key, gchar const *value) {
         bc->_vpdrag->updateBoxHandles();
         bc->_vpdrag->updateBoxReprs();
     }
+#endif
 }
 
 void Persp3D::update(SPCtx *ctx, guint flags) {
@@ -357,7 +363,11 @@ Persp3D::toggle_VP (Proj::Axis axis, bool set_undo) {
     this->update_box_reprs();
     this->updateRepr(SP_OBJECT_WRITE_EXT);
     if (set_undo) {
+#ifndef INKSCAPE_HEADLESS_WASM
         DocumentUndo::done(SP_ACTIVE_DESKTOP->getDocument(), RC_("Undo", "Toggle vanishing point"), INKSCAPE_ICON("draw-cuboid"));
+#else
+        if (document) DocumentUndo::done(document, RC_("Undo", "Toggle vanishing point"), INKSCAPE_ICON("draw-cuboid"));
+#endif
     }
 }
 
@@ -367,7 +377,9 @@ Persp3D::toggle_VPs (std::list<Persp3D *> list, Proj::Axis axis) {
     for (Persp3D *persp : list) {
         persp->toggle_VP(axis, false);
     }
+#ifndef INKSCAPE_HEADLESS_WASM
     DocumentUndo::done(SP_ACTIVE_DESKTOP->getDocument(), RC_("Undo", "Toggle multiple vanishing points"), INKSCAPE_ICON("draw-cuboid"));
+#endif
 }
 
 void
@@ -550,6 +562,7 @@ Persp3D::print_debugging_info_all(SPDocument *document)
 
 void
 Persp3D::print_all_selected() {
+#ifndef INKSCAPE_HEADLESS_WASM
     g_print ("\n======================================\n");
     g_print ("Selected perspectives and their boxes:\n");
 
@@ -565,6 +578,7 @@ Persp3D::print_all_selected() {
         g_print ("\n");
     }
     g_print ("======================================\n\n");
+#endif
  }
 
 void print_current_persp3d(gchar *func_name, Persp3D *persp) {

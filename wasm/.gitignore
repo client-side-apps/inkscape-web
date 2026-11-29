@@ -1,0 +1,13 @@
+.emsdk/
+.venv/
+.host-tools/
+downloads/
+src-deps/
+build-deps/
+build-inkscape/
+sysroot/
+demo/dist/
+demo/inkscape-core.js
+demo/inkscape-core.wasm
+demo/inkscape-core.data
+demo/.vercel/

@@ -19,7 +19,9 @@
 #include "persp3d.h"
 #include "preferences.h"
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "document.h"
 
 namespace Inkscape {
@@ -27,9 +29,11 @@ namespace Inkscape {
 ObjectSet::ObjectSet(SPDesktop *desktop)
     : _desktop(desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (desktop) {
         _document = desktop->getDocument();
     }
+#endif
 }
 
 bool ObjectSet::add(SPObject *object, bool nosignal)
@@ -350,7 +354,11 @@ void ObjectSet::enforceIds()
         }
     }
     if (idAssigned) {
-        SPDocument *document = _desktop->getDocument();
+#ifndef INKSCAPE_HEADLESS_WASM
+        SPDocument *document = _desktop ? _desktop->getDocument() : _document;
+#else
+        SPDocument *document = _document;
+#endif
         if (document) {
             document->setModifiedSinceSave(true);
         }
@@ -394,7 +402,14 @@ Geom::OptRect ObjectSet::strokedBounds() const
         bbox.unionWith(item->visualBounds(item->i2doc_affine(), false, true, true));
     }
     if (bbox) {
-        *bbox *= _desktop->getDocument()->doc2dt();
+#ifndef INKSCAPE_HEADLESS_WASM
+        SPDocument *doc = _desktop ? _desktop->getDocument() : _document;
+#else
+        SPDocument *doc = _document;
+#endif
+        if (doc) {
+            *bbox *= doc->doc2dt();
+        }
     }
     return bbox;
 }

@@ -27,7 +27,11 @@
 #include "colors/manager.h"
 #include "io/resource.h"
 #include "preferences-skeleton.h"
+#ifdef INKSCAPE_HEADLESS_WASM
+#include <ui/error-reporter.h>
+#else
 #include "ui/error-reporter.h"
+#endif
 #include "util-string/ustring-format.h"
 #include "util/units.h"
 #include "xml/attribute-record.h"

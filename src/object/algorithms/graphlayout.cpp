@@ -26,7 +26,9 @@
 #include <libcola/connected_components.h>
 #include <2geom/transforms.h>
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "graphlayout.h"
 #include "inkscape.h"
 #include "preferences.h"
@@ -109,9 +111,11 @@ void graphlayout(std::vector<SPItem*> const & items) {
 
     // add the connector spacing to the size of node bounding boxes
     // so that connectors can always be routed between shapes
-    SPDesktop * desktop = SP_ACTIVE_DESKTOP;
     double spacing = 0;
+#ifndef INKSCAPE_HEADLESS_WASM
+    SPDesktop * desktop = SP_ACTIVE_DESKTOP;
     if (desktop) spacing = desktop->getNamedView()->connector_spacing + 0.1;
+#endif
 
     std::map<std::string, unsigned> nodelookup;
     Rectangles rs;

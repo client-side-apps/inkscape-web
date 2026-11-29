@@ -23,11 +23,16 @@
 
 #include "bad-uri-exception.h"
 #include "attributes.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
+#include "document.h"
 #include "inkscape.h"
 #include "live_effects/effect.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "live_effects/lpe-lattice2.h"
 #include "live_effects/lpe-measure-segments.h"
+#endif
 #include "live_effects/lpeobject-reference.h"
 #include "message-stack.h"
 #include "preferences.h"
@@ -280,10 +285,12 @@ bool SPLPEItem::performOnePathEffect(Geom::PathVector &curve, SPShape *current, 
 
             catch (std::exception & e) {
                 g_warning("Exception during LPE %s execution. \n %s", lpe->getName().c_str(), e.what());
+#ifndef INKSCAPE_HEADLESS_WASM
                 if (SP_ACTIVE_DESKTOP && SP_ACTIVE_DESKTOP->messageStack()) {
                     SP_ACTIVE_DESKTOP->messageStack()->flash( Inkscape::WARNING_MESSAGE,
                                     _("An exception occurred during execution of the Path Effect.") );
                 }
+#endif
                 lpe->doOnException(this);
                 return false;
             }
@@ -330,6 +337,7 @@ bool SPLPEItem::optimizeTransforms()
         LivePathEffectObject *lpeobj = lperef->lpeobject;
         if (lpeobj) {
             Inkscape::LivePathEffect::Effect *lpe = lpeobj->get_lpe();
+#ifndef INKSCAPE_HEADLESS_WASM
             if (lpe) {
                 if (dynamic_cast<Inkscape::LivePathEffect::LPEMeasureSegments*>(lpe) ||
                     dynamic_cast<Inkscape::LivePathEffect::LPELattice2*>(lpe))
@@ -337,6 +345,9 @@ bool SPLPEItem::optimizeTransforms()
                     return false;
                 }
             }
+#else
+            (void)lpe;
+#endif
         }
     }
 
@@ -1267,10 +1278,12 @@ SPLPEItem::applyToClipPathOrMask(SPItem *clip_mask, SPItem* to, Inkscape::LivePa
                     }
                 } catch (std::exception & e) {
                     g_warning("Exception during LPE execution. \n %s", e.what());
+#ifndef INKSCAPE_HEADLESS_WASM
                     if (SP_ACTIVE_DESKTOP && SP_ACTIVE_DESKTOP->messageStack()) {
                         SP_ACTIVE_DESKTOP->messageStack()->flash( Inkscape::WARNING_MESSAGE,
                                         _("An exception occurred during execution of the Path Effect.") );
                     }
+#endif
                     success = false;
                 }
                 if (success) {

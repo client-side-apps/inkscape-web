@@ -14,8 +14,10 @@
 #include <cstring>
 
 #include "attributes.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop-style.h"
 #include "desktop.h"
+#endif
 #include "document.h"
 #include "layer-manager.h"
 #include "snap-candidate.h"

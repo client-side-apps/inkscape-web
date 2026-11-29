@@ -12,6 +12,48 @@
 #ifndef INKSCAPE_EVENT_LOG_H
 #define INKSCAPE_EVENT_LOG_H
 
+#ifdef INKSCAPE_HEADLESS_WASM
+
+#include <sigc++/signal.h>
+#include <sigc++/trackable.h>
+#include "undo-stack-observer.h"
+#include "event.h"
+
+class SPDocument;
+
+namespace Inkscape {
+
+class EventLog
+    : public UndoStackObserver
+    , public sigc::trackable
+{
+public:
+    explicit EventLog(SPDocument *document) : _document(document) {}
+    ~EventLog() override = default;
+
+    EventLog(EventLog &&) = delete;
+    EventLog &operator=(EventLog &&) = delete;
+
+    void notifyUndoEvent(Event *) override {}
+    void notifyRedoEvent(Event *) override {}
+    void notifyUndoCommitEvent(Event *) override {}
+    void notifyUndoExpired(Event *) override {}
+    void notifyClearUndoEvent() override {}
+    void notifyClearRedoEvent() override {}
+
+    void rememberFileSave() {}
+    void updateUndoVerbs() {}
+    sigc::connection connectRowChanged(sigc::slot<void ()> slot) { return _row_changed.connect(std::move(slot)); }
+
+private:
+    SPDocument *_document = nullptr;
+    sigc::signal<void ()> _row_changed;
+};
+
+} // namespace Inkscape
+
+#else
+
 #include <gtkmm/treestore.h>
 #include <glibmm/refptr.h>
 #include <gtkmm/treeselection.h>
@@ -126,6 +168,8 @@ private:
 };
 
 } // namespace Inkscape
+
+#endif // INKSCAPE_HEADLESS_WASM
 
 #endif // INKSCAPE_EVENT_LOG_H
 

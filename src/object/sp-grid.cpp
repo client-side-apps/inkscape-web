@@ -20,12 +20,17 @@
 #include "sp-namedview.h"
 
 #include "colors/manager.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "display/control/canvas-item-grid.h"
 #include "display/control/canvas-item-ptr.h"
+#include "desktop.h"
+#endif
 
 #include "attributes.h"
-#include "desktop.h"
 #include "document.h"
+#include "preferences.h"
+#include "xml/document.h"
+#include "xml/repr.h"
 #include "grid-snapper.h"
 #include "page-manager.h"
 #include "snapper.h"
@@ -444,6 +449,7 @@ void SPGrid::setPrefValues()
     }
 }
 
+#ifndef INKSCAPE_HEADLESS_WASM
 static CanvasItemPtr<Inkscape::CanvasItemGrid> create_view(GridType grid_type, Inkscape::CanvasItemGroup *canvasgrids)
 {
     switch (grid_type) {
@@ -453,13 +459,16 @@ static CanvasItemPtr<Inkscape::CanvasItemGrid> create_view(GridType grid_type, I
         default: g_assert_not_reached(); return {};
     }
 }
+#endif
 
 void SPGrid::_recreateViews()
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     // handle change in grid type requiring all views to be recreated as a different type
     for (auto &view : views) {
         view = create_view(_grid_type, view->get_parent());
     }
+#endif
 }
 
 // update internal state on XML change
@@ -473,6 +482,7 @@ void SPGrid::modified(unsigned int flags)
 // tell canvas to redraw grid
 void SPGrid::update(SPCtx *ctx, unsigned int flags)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     auto [origin, spacing] = getEffectiveOriginAndSpacing();
 
     for (auto &view : views) {
@@ -501,6 +511,7 @@ void SPGrid::update(SPCtx *ctx, unsigned int flags)
             }
         }
     }
+#endif
 }
 
 /**
@@ -508,6 +519,7 @@ void SPGrid::update(SPCtx *ctx, unsigned int flags)
  */
 void SPGrid::show(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (!desktop) return;
 
     // check if there is already a canvasitem on this desktop linking to this grid
@@ -521,10 +533,12 @@ void SPGrid::show(SPDesktop *desktop)
     views.emplace_back(create_view(_grid_type, desktop->getCanvasGrids()));
 
     requestDisplayUpdate(SP_OBJECT_MODIFIED_FLAG);
+#endif
 }
 
 void SPGrid::hide(SPDesktop const *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (!desktop) return;
 
     for (auto it = views.begin(); it != views.end(); ++it) {
@@ -534,6 +548,7 @@ void SPGrid::hide(SPDesktop const *desktop)
             break;
         }
     }
+#endif
 }
 
 void SPGrid::scale(const Geom::Scale &scale)
@@ -644,11 +659,15 @@ void SPGrid::setSVGType(char const *svgtype)
 // finds the canvasitem active in the current active view
 Inkscape::CanvasItemGrid *SPGrid::getAssociatedView(SPDesktop const *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &view : views) {
         if (desktop->getCanvasGrids() == view->get_parent()) {
             return view.get();
         }
     }
+#else
+    (void)desktop;
+#endif
     return nullptr;
 }
 

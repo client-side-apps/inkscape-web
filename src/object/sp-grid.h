@@ -117,7 +117,9 @@ public:
 
     std::pair<Geom::Point, Geom::Point> getEffectiveOriginAndSpacing(int index = -1) const;
 
+#ifndef INKSCAPE_HEADLESS_WASM
     std::vector<CanvasItemPtr<Inkscape::CanvasItemGrid>> views;
+#endif
 
     void setType(GridType type);
 protected:

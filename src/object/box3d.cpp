@@ -26,13 +26,18 @@
 
 #include "bad-uri-exception.h"
 #include "box3d-side.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/tools/box3d-tool.h"
+#endif
 #include "perspective-line.h"
 #include "persp3d-reference.h"
 #include "uri.h"
 #include "sp-guide.h"
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
+#include "preferences.h"
 
 static void box3d_ref_changed(SPObject *old_ref, SPObject *ref, SPBox3D *box);
 
@@ -383,7 +388,11 @@ box3d_snap (SPBox3D *box, int id, Proj::Pt3 const &pt_proj, Proj::Pt3 const &sta
         snap_pts[3] = diag2.closest_to (pt);
     }
 
+#ifndef INKSCAPE_HEADLESS_WASM
     gdouble const zoom = SP_ACTIVE_DESKTOP->current_zoom();
+#else
+    gdouble const zoom = 1.0;
+#endif
 
     // determine the distances to all potential snapping points
     double snap_dists[MAX_POINT_COUNT];

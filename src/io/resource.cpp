@@ -30,7 +30,9 @@
 #include <glibmm/stringutils.h>
 #include <glibmm/fileutils.h>
 
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "inkscape-application.h"
+#endif
 #include "path-prefix.h"
 #include "preferences.h"
 #include "sys.h"
@@ -491,6 +493,7 @@ std::string shared_path(const char *filename)
 
 std::string shared_path()
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     if (InkscapeApplication::instance()) {
         Inkscape::Preferences *prefs = Inkscape::Preferences::get();
         std::string shared_dir = prefs->getString("/options/resources/sharedpath");
@@ -498,6 +501,7 @@ std::string shared_path()
             return shared_dir;
         }
     }
+#endif
     return std::string("");
 }
 

@@ -11,7 +11,9 @@
  */
 
 #include "line-geometry.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 
 namespace Box3D {
 
@@ -164,6 +166,7 @@ side_of_intersection (Geom::Point const &A, Geom::Point const &B, Geom::Point co
 
 std::optional<Geom::Point> Line::intersection_with_viewbox (SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     auto vb = desktop->get_display_area();
 
     std::pair <Geom::Point, Geom::Point> e = side_of_intersection (vb.corner(0), vb.corner(1), vb.corner(2), vb.corner(3), this->pt, this->v_dir);
@@ -174,6 +177,9 @@ std::optional<Geom::Point> Line::intersection_with_viewbox (SPDesktop *desktop)
 
     Line line (e.first, e.second);
     return this->intersect (line);
+#else
+    return std::nullopt;
+#endif
 }
 
 } // namespace Box3D 

@@ -22,7 +22,9 @@
 #include "colors/manager.h"
 #include "conditions.h"
 #include "conn-avoid-ref.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "display/drawing-item.h"
 #include "display/nr-filter.h"
 #include "document.h"
@@ -1117,7 +1119,9 @@ void SPItem::getSnappoints(std::vector<Inkscape::SnapCandidatePoint> &p, Inkscap
     }
 
     // Get the snappoints of clipping paths and mask, if any
+#ifndef INKSCAPE_HEADLESS_WASM
     auto desktop = SP_ACTIVE_DESKTOP;
+#endif
 
     auto gbox = lazy([this] {
         return geometricBounds();
@@ -1138,7 +1142,11 @@ void SPItem::getSnappoints(std::vector<Inkscape::SnapCandidatePoint> &p, Inkscap
                     if (contentunits == SP_CONTENT_UNITS_OBJECTBOUNDINGBOX && gbox()) {
                         pt *= Geom::Scale(gbox()->dimensions()) * Geom::Translate(gbox()->min());
                     }
+#ifndef INKSCAPE_HEADLESS_WASM
                     pt = desktop->dt2doc(pt) * i2dt_affine();
+#else
+                    pt = pt * i2dt_affine();
+#endif
                     p.emplace_back(pt, p_orig.getSourceType(), p_orig.getTargetType());
                 }
             }

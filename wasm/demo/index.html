@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inkscape web</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- 1. Classic Desktop Menubar -->
+  <nav class="menubar" id="menubar" role="menubar">
+    <div class="brand-mark" title="Inkscape web">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+        <path d="M12 2L2 14.5c-.7.9-.3 2.2.8 2.5l4.7 1.3-1.5 2.2c-.5.8.1 1.8 1 1.8h10c.9 0 1.5-1 1-1.8l-1.5-2.2 4.7-1.3c1.1-.3 1.5-1.6.8-2.5L12 2z" fill="#e2e8f0"/>
+        <path d="M12 4.6L7.5 10.5l2.5 1.2L12 9.5l2 2.2 2.5-1.2L12 4.6z" fill="#1e1e1e"/>
+      </svg>
+      <span>Inkscape web</span>
+      <span class="ver-pill" id="version-badge">WASM</span>
+    </div>
+
+    <div class="menu-item" data-menu="file">
+      <button class="menu-trigger">File</button>
+      <div class="menu-dropdown">
+        <button data-act="new-doc">New Blank 800×600 <kbd>Ctrl+N</kbd></button>
+        <button data-act="open-svg">Open SVG… <kbd>Ctrl+O</kbd></button>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Samples</div>
+        <button data-act="sample-showcase">Vector Showcase</button>
+        <button data-act="sample-booleans">Boolean Playground</button>
+        <button data-act="sample-icon">UI Icon Architecture</button>
+        <div class="menu-sep"></div>
+        <button data-act="export-svg">Save SVG… <kbd>Ctrl+S</kbd></button>
+        <button data-act="export-png-96">Export PNG (96 DPI)…</button>
+        <button data-act="export-png-300">Export PNG (300 DPI)…</button>
+        <button data-act="export-pdf">Export Vector PDF…</button>
+        <div class="menu-sep"></div>
+        <button data-act="upload-font">Load Custom Font (.ttf / .otf)…</button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="edit">
+      <button class="menu-trigger">Edit</button>
+      <div class="menu-dropdown">
+        <button data-act="undo">Undo <kbd>Ctrl+Z</kbd></button>
+        <button data-act="redo">Redo <kbd>Ctrl+Shift+Z</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="duplicate">Duplicate <kbd>Ctrl+D</kbd></button>
+        <button data-act="delete">Delete <kbd>Del</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="select-all">Select All <kbd>Ctrl+A</kbd></button>
+        <button data-act="deselect">Deselect <kbd>Esc</kbd></button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="view">
+      <button class="menu-trigger">View</button>
+      <div class="menu-dropdown">
+        <button data-act="zoom-in">Zoom In <kbd>+</kbd></button>
+        <button data-act="zoom-out">Zoom Out <kbd>−</kbd></button>
+        <button data-act="zoom-100">Zoom 1:1 (100%) <kbd>1</kbd></button>
+        <button data-act="zoom-fit">Zoom to Page <kbd>5</kbd></button>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Display Mode</div>
+        <button data-act="render-0">Normal</button>
+        <button data-act="render-1">Outline</button>
+        <button data-act="render-2">No Filters</button>
+        <button data-act="render-3">Visible Hairlines</button>
+        <button data-act="render-4">Outline Overlay</button>
+        <div class="menu-sep"></div>
+        <button data-act="toggle-grayscale">Toggle Grayscale</button>
+        <button data-act="toggle-checker">Toggle Checkerboard</button>
+        <button data-act="toggle-grid">Toggle Page Grid <kbd>#</kbd></button>
+        <button data-act="toggle-snap">Toggle Grid Snap <kbd>%</kbd></button>
+        <button data-act="toggle-rulers">Toggle Rulers <kbd>Ctrl+R</kbd></button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="layer">
+      <button class="menu-trigger">Layer</button>
+      <div class="menu-dropdown">
+        <button data-act="add-layer">Add Layer…</button>
+        <button data-act="open-layers">Layers and Objects… <kbd>Ctrl+Shift+L</kbd></button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="object">
+      <button class="menu-trigger">Object</button>
+      <div class="menu-dropdown">
+        <button data-act="open-fill">Fill and Stroke… <kbd>Ctrl+Shift+F</kbd></button>
+        <button data-act="open-align">Align and Distribute… <kbd>Ctrl+Shift+A</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="group">Group <kbd>Ctrl+G</kbd></button>
+        <button data-act="ungroup">Ungroup <kbd>Ctrl+Shift+G</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="raise-top">Raise to Top <kbd>Home</kbd></button>
+        <button data-act="raise">Raise <kbd>PgUp</kbd></button>
+        <button data-act="lower">Lower <kbd>PgDn</kbd></button>
+        <button data-act="lower-bottom">Lower to Bottom <kbd>End</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="rotate-cw">Rotate 90° CW <kbd>]</kbd></button>
+        <button data-act="rotate-ccw">Rotate 90° CCW <kbd>[</kbd></button>
+        <button data-act="flip-h">Flip Horizontal <kbd>H</kbd></button>
+        <button data-act="flip-v">Flip Vertical <kbd>V</kbd></button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="path">
+      <button class="menu-trigger">Path</button>
+      <div class="menu-dropdown">
+        <button data-act="obj-to-path">Object to Path <kbd>Ctrl+Shift+C</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="bool-union">Union <kbd>Ctrl++</kbd></button>
+        <button data-act="bool-diff">Difference <kbd>Ctrl+-</kbd></button>
+        <button data-act="bool-inters">Intersection <kbd>Ctrl+*</kbd></button>
+        <button data-act="bool-excl">Exclusion <kbd>Ctrl+^</kbd></button>
+        <button data-act="bool-div">Division <kbd>Ctrl+/</kbd></button>
+        <div class="menu-sep"></div>
+        <button data-act="path-combine">Combine <kbd>Ctrl+K</kbd></button>
+        <button data-act="path-break">Break Apart <kbd>Ctrl+Shift+K</kbd></button>
+        <button data-act="path-simplify">Simplify <kbd>Ctrl+L</kbd></button>
+        <button data-act="path-reverse">Reverse</button>
+      </div>
+    </div>
+
+    <div class="menu-item" data-menu="dialogs">
+      <button class="menu-trigger">Dialogs</button>
+      <div class="menu-dropdown">
+        <button data-act="open-fill">Fill &amp; Stroke</button>
+        <button data-act="open-layers">Layers &amp; Objects</button>
+        <button data-act="open-align">Align &amp; Distribute</button>
+        <button data-act="open-doc">Document &amp; Export</button>
+        <button data-act="open-xml">XML Editor</button>
+      </div>
+    </div>
+
+    <div class="menubar-right">
+      <select id="sample-select" title="Switch sample SVG">
+        <option value="showcase">Sample: Vector Showcase</option>
+        <option value="booleans">Sample: Boolean Playground</option>
+        <option value="icon">Sample: UI Icon Architecture</option>
+        <option value="blank">Blank 800×600</option>
+      </select>
+    </div>
+
+    <input id="file-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
+    <input id="file-font-input" type="file" accept=".ttf,.otf" hidden />
+  </nav>
+
+  <!-- 2. Command Bar (Inkscape Top Icon Strip) -->
+  <div class="commandbar" id="commandbar">
+    <button class="icon-btn" data-act="new-doc" title="New Document (Ctrl+N)">
+      <svg viewBox="0 0 16 16"><path d="M3 1.5h6.5L13 5v9.5H3z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M9.5 1.5V5H13" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+    </button>
+    <button class="icon-btn" data-act="open-svg" title="Open SVG (Ctrl+O)">
+      <svg viewBox="0 0 16 16"><path d="M1.5 4h4.5l1.5 1.5h7v8h-13z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+    </button>
+    <button class="icon-btn" data-act="export-svg" title="Save SVG (Ctrl+S)">
+      <svg viewBox="0 0 16 16"><path d="M2.5 2h9l2 2v10h-11z" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5" y="2" width="5" height="4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="4.5" y="9" width="7" height="5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
+    <button class="icon-btn" data-act="export-png-96" title="Export PNG">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="5.5" cy="6" r="1.2" fill="currentColor"/><path d="M2.5 11.5l3-3 2.5 2.5 2-2 3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
+    <button class="icon-btn" data-act="export-pdf" title="Export Vector PDF">
+      <svg viewBox="0 0 16 16"><path d="M3 1.5h7l3 3v10H3z" fill="none" stroke="currentColor" stroke-width="1.3"/><text x="4.2" y="11.5" font-size="5.5" font-weight="bold" fill="currentColor" font-family="sans-serif">PDF</text></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn" data-act="undo" title="Undo (Ctrl+Z)">
+      <svg viewBox="0 0 16 16"><path d="M5 4L2 7l3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 7H10a3.5 3.5 0 0 1 0 7H7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="redo" title="Redo (Ctrl+Shift+Z)">
+      <svg viewBox="0 0 16 16"><path d="M11 4l3 3-3 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.5 7H6a3.5 3.5 0 0 0 0 7h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn" data-act="duplicate" title="Duplicate (Ctrl+D)">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2" width="7.5" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="6.5" y="6.5" width="7.5" height="7.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+    </button>
+    <button class="icon-btn" data-act="delete" title="Delete (Del)">
+      <svg viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.7 9h5.6l.7-9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn" data-act="group" title="Group Selected (Ctrl+G)">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" stroke-dasharray="2 1.5" fill="none" stroke="currentColor" stroke-width="1"/><rect x="4" y="4" width="4.5" height="4.5" fill="currentColor" opacity="0.8"/><circle cx="10" cy="10" r="2.4" fill="currentColor"/></svg>
+    </button>
+    <button class="icon-btn" data-act="ungroup" title="Ungroup (Ctrl+Shift+G)">
+      <svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="5" height="5" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11" cy="11" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M9.5 3.5l3 3m0-3l-3 3" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn" data-act="lower-bottom" title="Lower to Bottom (End)">
+      <svg viewBox="0 0 16 16"><path d="M8 3v8m-3-3l3 3 3-3M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="lower" title="Lower One Step (PgDn)">
+      <svg viewBox="0 0 16 16"><path d="M8 3v10m-3-3l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="raise" title="Raise One Step (PgUp)">
+      <svg viewBox="0 0 16 16"><path d="M8 13V3M5 6l3-3 3 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="raise-top" title="Raise to Top (Home)">
+      <svg viewBox="0 0 16 16"><path d="M8 13V5M5 8l3-3 3 3M3 2.5h10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn" data-act="rotate-ccw" title="Rotate 90° CCW ([)">
+      <svg viewBox="0 0 16 16"><path d="M4.5 6.5A4.5 4.5 0 1 1 8 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M4.5 3.5v3.5H8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="rotate-cw" title="Rotate 90° CW (])">
+      <svg viewBox="0 0 16 16"><path d="M11.5 6.5A4.5 4.5 0 1 0 8 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M11.5 3.5v3.5H8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="flip-h" title="Flip Horizontal (H)">
+      <svg viewBox="0 0 16 16"><path d="M8 2v12" stroke="currentColor" stroke-width="1" stroke-dasharray="2 1.5"/><path d="M6 4L2.5 8 6 12z" fill="currentColor"/><path d="M10 4l3.5 4L10 12z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
+    <button class="icon-btn" data-act="flip-v" title="Flip Vertical (V)">
+      <svg viewBox="0 0 16 16"><path d="M2 8h12" stroke="currentColor" stroke-width="1" stroke-dasharray="2 1.5"/><path d="M4 6l4-3.5L12 6z" fill="currentColor"/><path d="M4 10l4 3.5L12 10z" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <button class="icon-btn toggle-btn" id="cmd-grid" data-act="toggle-grid" title="Toggle Page Grid (#)">
+      <svg viewBox="0 0 16 16"><path d="M2 5.5h12M2 10.5h12M5.5 2v12M10.5 2v12" stroke="currentColor" stroke-width="1.1"/></svg>
+    </button>
+    <button class="icon-btn toggle-btn" id="cmd-snap" data-act="toggle-snap" title="Snap to Grid (%)">
+      <svg viewBox="0 0 16 16"><path d="M4.5 3v5a3.5 3.5 0 0 0 7 0V3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.5 3h2.5M10 3h2.5" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <button class="icon-btn toggle-btn active" id="cmd-rulers" data-act="toggle-rulers" title="Show Rulers (Ctrl+R)">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M5 2v3M8 2v2M11 2v3M2 5h3M2 8h2M2 11h3" stroke="currentColor" stroke-width="1.1"/></svg>
+    </button>
+
+    <div class="bar-sep"></div>
+
+    <select id="render-mode" title="Inkscape::Drawing RenderMode">
+      <option value="0">Normal</option>
+      <option value="1">Outline</option>
+      <option value="2">No Filters</option>
+      <option value="3">Visible Hairlines</option>
+      <option value="4">Outline Overlay</option>
+    </select>
+    <button class="text-btn toggle-btn" id="cmd-grayscale" data-act="toggle-grayscale" title="Grayscale Color Mode">Gray</button>
+    <button class="text-btn toggle-btn" id="cmd-checker" data-act="toggle-checker" title="Checkerboard Page">Alpha</button>
+
+    <div class="bar-spacer"></div>
+
+    <button class="icon-btn" data-act="open-fill" title="Fill &amp; Stroke (Ctrl+Shift+F)">
+      <svg viewBox="0 0 16 16"><path d="M9 2.5L3.5 8l4.5 4.5L13.5 7z" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M12.5 11.5c0 1.1-.8 2-1.8 2s-1.8-.9-1.8-2c0-.9 1.8-2.8 1.8-2.8s1.8 1.9 1.8 2.8z" fill="currentColor"/></svg>
+    </button>
+    <button class="icon-btn" data-act="open-layers" title="Layers &amp; Objects (Ctrl+Shift+L)">
+      <svg viewBox="0 0 16 16"><path d="M8 2.5l6 3-6 3-6-3zM2 8.5l6 3 6-3M2 11.5l6 3 6-3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="icon-btn" data-act="open-align" title="Align &amp; Distribute (Ctrl+Shift+A)">
+      <svg viewBox="0 0 16 16"><path d="M2.5 2v12" stroke="currentColor" stroke-width="1.4"/><rect x="4.5" y="4" width="8.5" height="3" fill="currentColor"/><rect x="4.5" y="9" width="5.5" height="3" fill="currentColor"/></svg>
+    </button>
+    <button class="icon-btn" data-act="open-xml" title="XML Editor">
+      <svg viewBox="0 0 16 16"><path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 3l-2 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+
+  <!-- 3. Contextual Tool Controls Bar -->
+  <div class="toolcontrols" id="toolcontrols">
+    <!-- Populated dynamically per active tool by dialogs.js -->
+  </div>
+
+  <!-- 4. Main Workspace: Toolbox | Rulers + Canvas | Dockable Dialogs -->
+  <div class="workspace">
+    <!-- Left Vertical Inkscape Toolbox -->
+    <aside class="toolbox" id="toolbox">
+      <button class="tool-btn active" data-tool="select" title="Select and transform objects (S / F1)">
+        <svg viewBox="0 0 20 20"><path d="M4.5 2.5l11 8.5-4.7 1.1 2.4 4.9-2 .9-2.4-4.9-4.3 3.2z" fill="currentColor"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="node" title="Edit paths by nodes (N / F2)">
+        <svg viewBox="0 0 20 20"><path d="M3 16C4 8 11 4 17 4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 10l6-5" stroke="#38bdf8" stroke-width="1.1"/><circle cx="12" cy="5" r="2" fill="#38bdf8"/><rect x="7" y="7.5" width="4.5" height="4.5" fill="#fff" stroke="#3584e4" stroke-width="1.3"/></svg>
+      </button>
+      <div class="tool-sep"></div>
+      <button class="tool-btn" data-tool="rect" title="Create rectangles and squares (R / F4)">
+        <svg viewBox="0 0 20 20"><rect x="3" y="4.5" width="14" height="11" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="ellipse" title="Create circles, ellipses and arcs (E / F5)">
+        <svg viewBox="0 0 20 20"><ellipse cx="10" cy="10" rx="7" ry="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="star" title="Create stars and polygons (*)">
+        <svg viewBox="0 0 20 20"><path d="M10 2.5l2.3 4.8 5.2.7-3.8 3.6.9 5.2L10 14.3 5.4 16.8l.9-5.2-3.8-3.6 5.2-.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="tool-sep"></div>
+      <button class="tool-btn" data-tool="pen" title="Draw Bezier curves and straight lines (B / F6)">
+        <svg viewBox="0 0 20 20"><path d="M10 3l5.5 7.5-3 6.5h-5l-3-6.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 3v6.5" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="10.5" r="1.5" fill="currentColor"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="pencil" title="Draw freehand lines (P)">
+        <svg viewBox="0 0 20 20"><path d="M3.5 16.5l1-3.8L13.2 4a1.5 1.5 0 0 1 2.1 0l.7.7a1.5 1.5 0 0 1 0 2.1l-8.7 8.7z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="text" title="Create and edit text objects (T / F8)">
+        <svg viewBox="0 0 20 20"><text x="4.5" y="15.5" font-size="15" font-weight="700" font-family="serif" fill="currentColor">A</text></svg>
+      </button>
+      <div class="tool-sep"></div>
+      <button class="tool-btn" data-tool="dropper" title="Pick colors from image (D)">
+        <svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4-2 2-1-1-6 6-3 1 1-3 6-6-1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="zoom" title="Zoom in or out (Z)">
+        <svg viewBox="0 0 20 20"><circle cx="8.8" cy="8.8" r="5.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M13 13l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="pan" title="Pan canvas (Space / M)">
+        <svg viewBox="0 0 20 20"><path d="M7 10V4.5a1 1 0 0 1 2 0V9m0-5a1 1 0 0 1 2 0v5m0-4.5a1 1 0 0 1 2 0V10m0-3a1 1 0 0 1 2 0v5.5a5 5 0 0 1-5 5H9a4.5 4.5 0 0 1-4.2-3L3.5 11a1 1 0 0 1 1.7-1L7 12" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </aside>
+
+    <!-- Center Viewport with Live Rulers -->
+    <main class="canvas-grid" id="canvas-grid">
+      <div class="ruler-corner" id="ruler-corner" title="Units: px">px</div>
+      <canvas class="ruler-h" id="ruler-h"></canvas>
+      <canvas class="ruler-v" id="ruler-v"></canvas>
+
+      <div class="viewport" id="viewport">
+        <canvas id="inkscape-canvas"></canvas>
+        <!-- Inline Text Tool Editor Overlay -->
+        <div class="inline-text-box hidden" id="inline-text-box">
+          <input type="text" id="inline-text-input" placeholder="Type text, press Enter…" />
+          <button id="inline-text-ok">OK</button>
+        </div>
+        <!-- WASM Loading Overlay -->
+        <div class="loading-overlay" id="loading-overlay">
+          <div class="spinner"></div>
+          <div id="loading-text">Loading Inkscape WebAssembly engine…</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Draggable Dock Splitter -->
+    <div class="dock-splitter" id="dock-splitter" title="Drag to resize dock"></div>
+
+    <!-- Right Dockable Multi-Dialog Panel -->
+    <aside class="dock" id="dock">
+      <div class="dock-tabs">
+        <button class="dock-tab active" data-dialog="fill" title="Fill &amp; Stroke">Fill &amp; Stroke</button>
+        <button class="dock-tab" data-dialog="layers" title="Layers &amp; Objects">Layers</button>
+        <button class="dock-tab" data-dialog="align" title="Align &amp; Distribute">Align</button>
+        <button class="dock-tab" data-dialog="doc" title="Document &amp; Export">Export</button>
+        <button class="dock-tab" data-dialog="xml" title="XML Editor">XML</button>
+      </div>
+
+      <!-- Dialog 1: Fill & Stroke -->
+      <div class="dock-pane active" id="dlg-fill">
+        <div class="subtabs" id="fs-subtabs">
+          <button class="subtab active" data-fs="fill">Fill</button>
+          <button class="subtab" data-fs="stroke">Stroke Paint</button>
+          <button class="subtab" data-fs="style">Stroke Style</button>
+        </div>
+
+        <!-- Fill / Stroke Paint Mode Strip -->
+        <div id="fs-paint-section">
+          <div class="paint-modes">
+            <button class="pm-btn" data-pm="none" title="No Paint">✕ None</button>
+            <button class="pm-btn active" data-pm="flat" title="Flat Color">■ Flat</button>
+            <button class="pm-btn" data-pm="linear" title="Linear Gradient">▤ Linear</button>
+            <button class="pm-btn" data-pm="radial" title="Radial Gradient">◉ Radial</button>
+          </div>
+
+          <!-- Flat Color Picker (HSL + Native + Hex) -->
+          <div id="fs-flat-controls" class="section-box">
+            <div class="color-preview-row">
+              <input type="color" id="fs-color-native" value="#3584e4" />
+              <input type="text" id="fs-color-hex" value="#3584e4" maxlength="9" />
+            </div>
+            <div class="slider-row">
+              <label>H</label>
+              <input type="range" id="fs-h" min="0" max="360" value="212" class="hue-slider" />
+              <span id="fs-h-val">212°</span>
+            </div>
+            <div class="slider-row">
+              <label>S</label>
+              <input type="range" id="fs-s" min="0" max="100" value="76" />
+              <span id="fs-s-val">76%</span>
+            </div>
+            <div class="slider-row">
+              <label>L</label>
+              <input type="range" id="fs-l" min="0" max="100" value="55" />
+              <span id="fs-l-val">55%</span>
+            </div>
+          </div>
+
+          <!-- Gradient Controls -->
+          <div id="fs-grad-controls" class="section-box hidden">
+            <div class="row">
+              <label>Stop 1</label>
+              <input type="color" id="fs-g1" value="#38bdf8" />
+              <label style="margin-left:8px;">Stop 2</label>
+              <input type="color" id="fs-g2" value="#ec4899" />
+            </div>
+            <div class="slider-row" id="fs-grad-angle-row">
+              <label>Angle</label>
+              <input type="range" id="fs-grad-angle" min="0" max="360" value="45" />
+              <span id="fs-grad-angle-val">45°</span>
+            </div>
+            <button id="btn-apply-grad" class="primary full-btn">Apply Gradient</button>
+          </div>
+        </div>
+
+        <!-- Stroke Style Controls -->
+        <div id="fs-style-section" class="section-box hidden">
+          <div class="row">
+            <label>Width</label>
+            <input type="number" id="fs-stroke-w" min="0" max="100" step="0.5" value="2" />
+            <span class="unit-lbl">px</span>
+          </div>
+          <div class="row">
+            <label>Dashes</label>
+            <select id="fs-stroke-dash">
+              <option value="">Solid</option>
+              <option value="8,4">Dashed (8,4)</option>
+              <option value="2,4">Dotted (2,4)</option>
+              <option value="12,4,2,4">Dash-Dot</option>
+            </select>
+          </div>
+          <div class="row">
+            <label>Cap</label>
+            <div class="seg-group" id="fs-cap-group">
+              <button data-cap="butt" class="active">Butt</button>
+              <button data-cap="round">Round</button>
+              <button data-cap="square">Square</button>
+            </div>
+          </div>
+          <div class="row">
+            <label>Join</label>
+            <div class="seg-group" id="fs-join-group">
+              <button data-join="miter" class="active">Miter</button>
+              <button data-join="round">Round</button>
+              <button data-join="bevel">Bevel</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Always-visible Blur & Opacity -->
+        <div class="section-box">
+          <h4>Effects &amp; Blending</h4>
+          <div class="slider-row">
+            <label>Blur</label>
+            <input type="range" id="fs-blur" min="0" max="24" step="0.5" value="0" />
+            <span id="fs-blur-val">0.0</span>
+          </div>
+          <div class="slider-row">
+            <label>Opacity</label>
+            <input type="range" id="fs-opacity" min="0" max="100" step="1" value="100" />
+            <span id="fs-opacity-val">100%</span>
+          </div>
+        </div>
+
+        <!-- Quick Path Ops inside Fill/Selection context -->
+        <div class="section-box">
+          <h4>Path Operations (Livarot)</h4>
+          <div class="btn-grid-2">
+            <button data-act="bool-union" class="bool-btn" disabled>Union</button>
+            <button data-act="bool-diff" class="bool-btn" disabled>Difference</button>
+            <button data-act="bool-inters" class="bool-btn" disabled>Intersection</button>
+            <button data-act="bool-excl" class="bool-btn" disabled>Exclusion</button>
+            <button data-act="obj-to-path">Object → Path</button>
+            <button data-act="path-simplify">Simplify</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dialog 2: Layers & Objects -->
+      <div class="dock-pane" id="dlg-layers">
+        <div class="pane-toolbar">
+          <button data-act="add-layer" title="Add New Layer">+ Layer</button>
+          <button data-act="raise" title="Raise">↑</button>
+          <button data-act="lower" title="Lower">↓</button>
+          <button data-act="duplicate" title="Duplicate">⧉</button>
+          <button data-act="delete" class="danger" title="Delete">✕</button>
+        </div>
+        <div class="obj-tree" id="obj-list"></div>
+      </div>
+
+      <!-- Dialog 3: Align & Distribute -->
+      <div class="dock-pane" id="dlg-align">
+        <div class="section-box">
+          <div class="row">
+            <label>Relative to</label>
+            <select id="align-relative">
+              <option value="selection">Selection</option>
+              <option value="page">Page</option>
+            </select>
+          </div>
+          <h4>Align</h4>
+          <div class="align-grid">
+            <button data-align="left" title="Align Left Edges">
+              <svg viewBox="0 0 20 20"><path d="M3 2v16" stroke="currentColor" stroke-width="1.6"/><rect x="5" y="4" width="11" height="4" fill="currentColor"/><rect x="5" y="11" width="7" height="4" fill="currentColor"/></svg>
+              <span>Left</span>
+            </button>
+            <button data-align="center-h" title="Center on Vertical Axis">
+              <svg viewBox="0 0 20 20"><path d="M10 2v16" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.5"/><rect x="4" y="4" width="12" height="4" fill="currentColor"/><rect x="6" y="11" width="8" height="4" fill="currentColor"/></svg>
+              <span>Center H</span>
+            </button>
+            <button data-align="right" title="Align Right Edges">
+              <svg viewBox="0 0 20 20"><path d="M17 2v16" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="4" width="11" height="4" fill="currentColor"/><rect x="8" y="11" width="7" height="4" fill="currentColor"/></svg>
+              <span>Right</span>
+            </button>
+            <button data-align="top" title="Align Top Edges">
+              <svg viewBox="0 0 20 20"><path d="M2 3h16" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="5" width="4" height="11" fill="currentColor"/><rect x="11" y="5" width="4" height="7" fill="currentColor"/></svg>
+              <span>Top</span>
+            </button>
+            <button data-align="center-v" title="Center on Horizontal Axis">
+              <svg viewBox="0 0 20 20"><path d="M2 10h16" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.5"/><rect x="4" y="4" width="4" height="12" fill="currentColor"/><rect x="11" y="6" width="4" height="8" fill="currentColor"/></svg>
+              <span>Center V</span>
+            </button>
+            <button data-align="bottom" title="Align Bottom Edges">
+              <svg viewBox="0 0 20 20"><path d="M2 17h16" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="4" width="4" height="11" fill="currentColor"/><rect x="11" y="8" width="4" height="7" fill="currentColor"/></svg>
+              <span>Bottom</span>
+            </button>
+          </div>
+          <h4>Distribute (3+ selected)</h4>
+          <div class="btn-grid-2">
+            <button data-distribute="h">Distribute Horizontally</button>
+            <button data-distribute="v">Distribute Vertically</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dialog 4: Document & Export -->
+      <div class="dock-pane" id="dlg-doc">
+        <div class="section-box">
+          <h4>Page Dimensions (px)</h4>
+          <div class="row">
+            <label>Width</label>
+            <input type="number" id="doc-w" min="16" max="8192" value="800" />
+            <label style="margin-left:6px;">Height</label>
+            <input type="number" id="doc-h" min="16" max="8192" value="540" />
+          </div>
+          <div class="btn-grid-2" style="margin-top:6px;">
+            <button id="btn-doc-resize" class="primary">Apply Size</button>
+            <button data-docpreset="800,540">800×540</button>
+            <button data-docpreset="1280,720">HD 1280×720</button>
+            <button data-docpreset="1024,1024">Square 1024</button>
+          </div>
+        </div>
+        <div class="section-box">
+          <h4>Export</h4>
+          <div class="row">
+            <label>PNG DPI</label>
+            <select id="export-dpi">
+              <option value="96">96 DPI (1×)</option>
+              <option value="192">192 DPI (2× Retina)</option>
+              <option value="300">300 DPI (Print)</option>
+            </select>
+          </div>
+          <div class="stack-btns">
+            <button data-act="export-svg" class="primary">Download SVG</button>
+            <button id="btn-export-png-custom">Download PNG</button>
+            <button data-act="export-pdf">Download Vector PDF (Cairo)</button>
+          </div>
+        </div>
+        <div class="section-box">
+          <h4>Fonts (Fontconfig + FreeType)</h4>
+          <p class="hint">Preloaded: Noto Sans, Noto Serif, Adwaita Mono. Add any local TTF/OTF font into WASM memory:</p>
+          <button data-act="upload-font" class="full-btn">+ Load Font (.ttf / .otf)</button>
+        </div>
+      </div>
+
+      <!-- Dialog 5: XML Editor -->
+      <div class="dock-pane" id="dlg-xml">
+        <div class="pane-toolbar">
+          <button id="btn-xml-apply" class="primary" style="flex:1;">Apply XML to SPDocument</button>
+          <button id="btn-xml-refresh">Refresh</button>
+        </div>
+        <textarea id="xml-editor" spellcheck="false"></textarea>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 5. Bottom Color Swatch Palette Strip -->
+  <div class="palette-bar" id="palette-bar" title="Click: Set Fill · Shift+Click: Set Stroke"></div>
+
+  <!-- 6. Bottom Inkscape Status Bar -->
+  <footer class="statusbar">
+    <div class="status-paint" id="status-paint" title="Active selection Fill &amp; Stroke">
+      <span>Fill</span><span class="paint-chip" id="chip-fill"></span>
+      <span>Stroke</span><span class="paint-chip" id="chip-stroke"></span>
+      <span id="status-opacity" title="Opacity">O: 100%</span>
+    </div>
+    <div class="bar-sep"></div>
+    <div class="status-layer">
+      <span>Layer:</span>
+      <select id="status-layer-select"></select>
+    </div>
+    <div class="bar-sep"></div>
+    <div class="status-msg" id="status-msg">Ready — Select tool (S). Click to select, drag to move, click again for Rotate handles.</div>
+    <div class="status-right">
+      <span class="mono" id="status-cursor">X: 0  Y: 0</span>
+      <div class="bar-sep"></div>
+      <select id="status-zoom-select" title="Zoom level">
+        <option value="0.25">25%</option>
+        <option value="0.5">50%</option>
+        <option value="0.75">75%</option>
+        <option value="1" selected>100%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+        <option value="4">400%</option>
+        <option value="fit">Fit</option>
+      </select>
+      <div class="bar-sep"></div>
+      <span class="mono" id="status-render" title="Last C++ Cairo render time">—</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

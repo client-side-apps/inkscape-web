@@ -21,7 +21,9 @@
 #include <2geom/line.h>
 
 #include "conn-avoid-ref.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 #include "document-undo.h"
 #include "document.h"
 #include "inkscape.h"
@@ -75,6 +77,9 @@ void SPAvoidRef::setAvoid(char const *value)
 
 void SPAvoidRef::handleSettingChange()
 {
+#ifdef INKSCAPE_HEADLESS_WASM
+    return;
+#else
     SPDesktop *desktop = SP_ACTIVE_DESKTOP;
     if (desktop == nullptr) {
         return;
@@ -88,6 +93,7 @@ void SPAvoidRef::handleSettingChange()
         // document not yet attached to the active desktop.
         return;
     }
+#endif
 
     if (new_setting == setting) {
         // Don't need to make any changes
@@ -256,9 +262,13 @@ static std::vector<Geom::Point> approxItemWithPoints(SPItem const *item, const G
 
 static Avoid::Polygon avoid_item_poly(SPItem const *item)
 {
+#ifdef INKSCAPE_HEADLESS_WASM
+    auto const spacing = defaultConnSpacing;
+#else
     SPDesktop *desktop = SP_ACTIVE_DESKTOP;
     g_assert(desktop != nullptr);
     auto const spacing = desktop->getNamedView()->connector_spacing;
+#endif
 
     Geom::Affine itd_mat = item->i2doc_affine();
     std::vector<Geom::Point> hull_points;
@@ -325,6 +335,7 @@ std::vector<SPItem *> get_avoided_items(SPObject *from, SPDesktop *desktop, bool
 
 static inline void get_avoided_items_rec(std::vector<SPItem *> &list, SPObject *from, SPDesktop *desktop, bool initialised)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     for (auto &child: from->children) {
         if (is<SPItem>(&child) &&
             !desktop->layerManager().isLayer(cast<SPItem>(&child)) &&
@@ -340,6 +351,7 @@ static inline void get_avoided_items_rec(std::vector<SPItem *> &list, SPObject *
             get_avoided_items_rec(list, &child, desktop, initialised);
         }
     }
+#endif
 }
 
 
@@ -358,6 +370,7 @@ void avoid_item_move(Geom::Affine const */*mp*/, SPItem *moved_item)
 
 void init_avoided_shape_geometry(SPDesktop *desktop)
 {
+#ifndef INKSCAPE_HEADLESS_WASM
     // Don't count this as changes to the document,
     // it is basically just late initialisation.
     SPDocument *document = desktop->getDocument();
@@ -369,6 +382,7 @@ void init_avoided_shape_geometry(SPDesktop *desktop)
     for (auto item : items) {
         item->getAvoidRef().handleSettingChange();
     }
+#endif
 }
 
 

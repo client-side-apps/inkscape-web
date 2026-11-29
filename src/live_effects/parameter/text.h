@@ -23,6 +23,10 @@ namespace Inkscape {
 
 class CanvasItemText;
 
+namespace UI::Widget {
+class RegisteredText;
+} // namespace UI::Widget
+
 namespace LivePathEffect {
 
 class TextParam : public Parameter {

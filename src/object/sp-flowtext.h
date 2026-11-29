@@ -18,7 +18,9 @@
 #include "libnrtype/Layout-TNG.h"
 #include "libnrtype/style-attachments.h"
 #include "sp-item.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
+#endif
 
 #include <memory>
 

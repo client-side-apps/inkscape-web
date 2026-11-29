@@ -53,15 +53,19 @@
 #include "actions/actions-undo-document.h"
 #include "colors/document-cms.h"
 #include "debug/console-output-undo-observer.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "desktop.h"
 #include "display/control/canvas-item-drawing.h"
+#endif
 #include "display/drawing.h"
 #include "document-undo.h"
 #include "document-update.h"
 #include "event-log.h"
 #include "file.h"
 #include "id-clash.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "inkscape-window.h"
+#endif
 #include "inkscape.h"
 #include "io/dir-util.h"
 #include "io/resource.h"
@@ -70,6 +74,7 @@
 #include "object/persp3d.h"
 #include "object/sp-defs.h"
 #include "object/sp-factory.h"
+#include "object/sp-gradient.h"
 #include "object/sp-item-group.h"
 #include "object/sp-lpe-item.h"
 #include "object/sp-namedview.h"
@@ -77,11 +82,14 @@
 #include "object/sp-root.h"
 #include "object/sp-symbol.h"
 #include "page-manager.h"
+#include "preferences.h"
 #include "rdf.h"
 #include "selection.h"
 #include "style.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/widget/canvas.h"
 #include "ui/widget/desktop-widget.h"
+#endif
 #include "util/units.h"
 #include "xml/croco-node-iface.h"
 #include "xml/rebase-hrefs.h"

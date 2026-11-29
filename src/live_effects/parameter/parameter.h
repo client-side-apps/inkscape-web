@@ -17,7 +17,11 @@
 
 #include <sigc++/scoped_connection.h>
 #include "live_effects/lpeobject.h"
+#ifndef INKSCAPE_HEADLESS_WASM
 #include "ui/widget/registered-widget.h"
+#else
+#include "ui/widget/registry.h"
+#endif
 
 // In gtk2, this wasn't an issue; we could toss around
 // G_MAXDOUBLE and not worry about size allocations. But
@@ -37,6 +41,8 @@ class Widget;
 } // namespace Gtk
 
 namespace Inkscape {
+
+class Selection;
 
 namespace Display {
 class TemporaryItem;

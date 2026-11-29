@@ -9,6 +9,20 @@
 
 namespace Inkscape {
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+
+dispatch_pool::dispatch_pool(int /*size*/) {}
+dispatch_pool::~dispatch_pool() = default;
+
+void dispatch_pool::dispatch(int count, dispatch_func function)
+{
+    for (global_id index = 0; index < count; ++index) {
+        function(index, local_id{0});
+    }
+}
+
+#else
+
 dispatch_pool::dispatch_pool(int size)
 {
     int const num_threads = std::max(size, 1) - 1;
@@ -87,6 +101,8 @@ void dispatch_pool::execute_batch(std::unique_lock<std::mutex> &lk, local_id id,
         _completed_cv.notify_one();
     }
 }
+
+#endif
 
 } // namespace Inkscape
 

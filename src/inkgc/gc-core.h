@@ -16,7 +16,9 @@
 #include <new>
 #include <cstdlib>
 
+#ifndef INKSCAPE_NO_BOEHM_GC
 # include <gc.h>
+#endif
 
 namespace Inkscape {
 namespace GC {

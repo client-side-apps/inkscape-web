@@ -293,10 +293,11 @@ void split_path(std::string_view path, std::vector<std::string_view> &parts, Pat
         path | std::views::split("\\"sv) | std::views::transform(tran) | std::views::join | std::views::filter(pred);
     auto parent_action = SPLIT_PATH_PARENT_ACTIONS[static_cast<int>(type)];
     for (auto r : it) {
-        if (std::ranges::equal(r, ".."sv)) {
-            parent_action(r, parts);
+        auto sv = std::string_view(r.data(), r.size());
+        if (sv == ".."sv) {
+            parent_action(std::ranges::subrange<const char *>(sv.data(), sv.data() + sv.size()), parts);
         } else {
-            parts.emplace_back(r.begin(), std::ranges::distance(r));
+            parts.emplace_back(sv);
         }
     }
 }
@@ -406,10 +407,11 @@ void split_path(std::string_view path, std::vector<std::string_view> &parts, Pat
     auto it = path | std::views::split("/"sv) | std::views::filter(pred);
     auto parent_action = SPLIT_PATH_PARENT_ACTIONS[static_cast<int>(type)];
     for (auto r : it) {
-        if (std::ranges::equal(r, ".."sv)) {
-            parent_action(r, parts);
+        auto sv = std::string_view(r.data(), r.size());
+        if (sv == ".."sv) {
+            parent_action(std::ranges::subrange<const char *>(sv.data(), sv.data() + sv.size()), parts);
         } else {
-            parts.emplace_back(r.begin(), std::ranges::distance(r));
+            parts.emplace_back(sv);
         }
     }
 }

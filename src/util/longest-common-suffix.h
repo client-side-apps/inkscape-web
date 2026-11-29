@@ -15,6 +15,7 @@
 
 #include <iterator>
 #include <functional>
+#include <vector>
 
 namespace Inkscape {
 

@@ -40,7 +40,7 @@ template <typename T>
 T from_chars(std::string_view const &v)
 {
     T result = 0;
-    std::from_chars(v.begin(), v.end(), result);
+    std::from_chars(v.data(), v.data() + v.size(), result);
     return result;
 };
 
@@ -99,7 +99,8 @@ std::set<unsigned> parseIntRange(std::string const &input, unsigned start, unsig
             assert(false); // both groups above cannot be empty
             break;
         }
-        pos = fetch(m, 0).end();
+        auto const match0 = fetch(m, 0);
+        pos = match0.data() + match0.size();
     }
 
     return out;
