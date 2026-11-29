@@ -1,12 +1,63 @@
-// Dockable Inkscape Dialogs, Contextual Tool Controls Bar, Palette Bar & Status Bar (Pure JS)
-import { state, PALETTE, hexToHsl, hslToHex, subpathsToSvgD, downloadBlob } from './state.js';
+// Dockable Inkscape Dialogs, Contextual Tool Controls (18 Tools), Palette & Status Bar (Pure JS / Async Worker)
+import { state, PALETTE, GOOGLE_FONT_PRESETS, hexToHsl, hslToHex, subpathsToSvgD, downloadBlob } from './state.js';
+import { saveAutosave } from './persistence.js';
+
+const LPE_SCHEMAS = {
+  fillet_chamfer: {
+    name: 'Corners (Fillet / Chamfer)',
+    fields: [
+      { key: 'radius', label: 'Radius', type: 'range', min: 0, max: 60, step: 1, def: 16 },
+      { key: 'chamfer', label: 'Chamfer (straight cut)', type: 'bool', def: 0 },
+    ],
+  },
+  mirror_symmetry: {
+    name: 'Mirror Symmetry',
+    fields: [
+      { key: 'mode', label: 'Axis', type: 'select', options: ['vertical', 'horizontal'], def: 'vertical' },
+      { key: 'gap', label: 'Gap', type: 'range', min: -40, max: 100, step: 1, def: 0 },
+      { key: 'fuse', label: 'Fuse overlapping', type: 'bool', def: 0 },
+    ],
+  },
+  offset: {
+    name: 'Live Offset (Livarot)',
+    fields: [
+      { key: 'offset', label: 'Offset', type: 'range', min: -40, max: 60, step: 1, def: 10 },
+    ],
+  },
+  roughen: {
+    name: 'Roughen / Sketch',
+    fields: [
+      { key: 'amplitude', label: 'Amp', type: 'range', min: 0, max: 25, step: 0.5, def: 5 },
+      { key: 'segments', label: 'Detail', type: 'range', min: 2, max: 18, step: 1, def: 6 },
+    ],
+  },
+  bend: {
+    name: 'Bend / Wave',
+    fields: [
+      { key: 'amount', label: 'Bend', type: 'range', min: -100, max: 100, step: 2, def: 24 },
+      { key: 'frequency', label: 'Waves', type: 'range', min: 0.5, max: 5, step: 0.5, def: 1 },
+    ],
+  },
+  copy_rotate: {
+    name: 'Copy Rotate (Kaleidoscope)',
+    fields: [
+      { key: 'copies', label: 'Copies', type: 'range', min: 2, max: 16, step: 1, def: 6 },
+      { key: 'radius_offset', label: 'Orbit', type: 'range', min: -120, max: 120, step: 4, def: 0 },
+    ],
+  },
+  simplify: {
+    name: 'Live Simplify',
+    fields: [
+      { key: 'threshold', label: 'Thresh', type: 'range', min: 0.2, max: 12, step: 0.2, def: 1.5 },
+    ],
+  },
+};
 
 export function initDialogs(actions) {
   // 1. Dock Tabs
   document.querySelectorAll('.dock-tab').forEach((btn) => {
     btn.addEventListener('click', () => openDialog(btn.dataset.dialog));
   });
-
   state.openDialog = openDialog;
 
   // 2. Draggable Dock Splitter
@@ -17,8 +68,7 @@ export function initDialogs(actions) {
     const startX = e.clientX;
     const startW = dock.getBoundingClientRect().width;
     const onMove = (ev) => {
-      const w = Math.max(220, Math.min(520, startW + (startX - ev.clientX)));
-      dock.style.width = `${w}px`;
+      dock.style.width = `${Math.max(240, Math.min(540, startW + (startX - ev.clientX)))}px`;
       state.render();
     };
     const onUp = () => {
@@ -31,19 +81,19 @@ export function initDialogs(actions) {
 
   // 3. Fill & Stroke Subtabs
   document.querySelectorAll('#fs-subtabs .subtab').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       state.fsTab = btn.dataset.fs;
       document.querySelectorAll('#fs-subtabs .subtab').forEach((b) => b.classList.toggle('active', b === btn));
       const isStyle = state.fsTab === 'style';
       document.getElementById('fs-paint-section').classList.toggle('hidden', isStyle);
       document.getElementById('fs-style-section').classList.toggle('hidden', !isStyle);
-      syncFillStrokeControls();
+      await state.refreshUI();
     });
   });
 
-  // Paint mode buttons (None / Flat / Linear / Radial)
+  // Paint Modes (None / Flat / Linear / Radial)
   document.querySelectorAll('.pm-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const mode = btn.dataset.pm;
       state.paintMode = mode;
       document.querySelectorAll('.pm-btn').forEach((b) => b.classList.toggle('active', b === btn));
@@ -53,16 +103,16 @@ export function initDialogs(actions) {
 
       const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
       if (mode === 'none') {
-        applyStyleToSelection(prop, 'none', true);
+        await applyStyleToSelection(prop, 'none', true);
       } else if (mode === 'flat') {
-        applyStyleToSelection(prop, document.getElementById('fs-color-hex').value || '#3584e4', true);
+        await applyStyleToSelection(prop, document.getElementById('fs-color-hex').value || '#3584e4', true);
       } else {
-        applyGradientToSelection();
+        await applyMultiStopGradient(true);
       }
     });
   });
 
-  // Flat color controls (native picker, hex input, H/S/L sliders)
+  // Flat color controls
   const nativeCol = document.getElementById('fs-color-native');
   const hexInput = document.getElementById('fs-color-hex');
   const slH = document.getElementById('fs-h');
@@ -74,9 +124,7 @@ export function initDialogs(actions) {
     nativeCol.value = hex;
     hexInput.value = hex;
     const { h, s, l } = hexToHsl(hex);
-    slH.value = h;
-    slS.value = s;
-    slL.value = l;
+    slH.value = h; slS.value = s; slL.value = l;
     document.getElementById('fs-h-val').textContent = `${h}°`;
     document.getElementById('fs-s-val').textContent = `${s}%`;
     document.getElementById('fs-l-val').textContent = `${l}%`;
@@ -97,42 +145,60 @@ export function initDialogs(actions) {
 
   for (const sl of [slH, slS, slL]) {
     sl.addEventListener('input', () => {
-      const hex = hslToHex(Number(slH.value), Number(slS.value), Number(slL.value));
-      setFlatColor(hex, false);
+      setFlatColor(hslToHex(Number(slH.value), Number(slS.value), Number(slL.value)), false);
     });
-    sl.addEventListener('change', () => {
-      if (state.session && state.selectedIds.length) state.session.commitUndo('Change color');
+    sl.addEventListener('change', async () => {
+      if (state.engine && state.selectedIds.length) {
+        await state.engine.call('commitUndo', 'Change color');
+        state.recordHistory('Change color');
+      }
     });
   }
 
-  // Gradient controls
+  // Multi-Stop Gradient Editor
   const gradAngle = document.getElementById('fs-grad-angle');
   gradAngle.addEventListener('input', () => {
     document.getElementById('fs-grad-angle-val').textContent = `${gradAngle.value}°`;
   });
-  document.getElementById('btn-apply-grad').addEventListener('click', applyGradientToSelection);
+  document.getElementById('btn-grad-add-stop').addEventListener('click', async () => {
+    state.gradStops.push({ offset: 0.5, color: state.defaultFill });
+    state.gradStops.sort((a, b) => a.offset - b.offset);
+    renderGradStopsUI();
+    await applyMultiStopGradient(true);
+  });
+  document.getElementById('btn-grad-edit-canvas').addEventListener('click', () => state.setTool('gradient'));
+  document.getElementById('btn-apply-grad').addEventListener('click', () => applyMultiStopGradient(true));
 
-  function applyGradientToSelection() {
-    if (!state.session || !state.selectedIds.length) return;
+  async function applyMultiStopGradient(commit) {
+    if (!state.engine || !state.selectedIds.length) return;
     const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
-    const c1 = document.getElementById('fs-g1').value;
-    const c2 = document.getElementById('fs-g2').value;
-    const ang = Number(gradAngle.value);
+    const stopsJson = JSON.stringify(state.gradStops);
+    const rad = (Number(gradAngle.value) * Math.PI) / 180;
     for (const id of state.selectedIds) {
+      let b = state.bboxes[id];
+      if (!b) {
+        const bj = await state.engine.call('getObjectBBox', id);
+        if (bj && bj !== 'null') { b = JSON.parse(bj); state.bboxes[id] = b; }
+      }
+      b = b || { x: 0, y: 0, width: 100, height: 100 };
+      const mx = b.x + b.width / 2, my = b.y + b.height / 2;
       if (state.paintMode === 'radial') {
-        state.session.setRadialGradient(id, prop, c1, c2);
+        const r = Math.max(b.width, b.height) * 0.55;
+        await state.engine.call('setRadialGradientStops', id, prop, mx, my, r, stopsJson, commit);
       } else {
-        state.session.setLinearGradient(id, prop, c1, c2, ang);
+        const dx = Math.cos(rad) * b.width * 0.5;
+        const dy = Math.sin(rad) * b.height * 0.5;
+        await state.engine.call('setLinearGradientStops', id, prop, mx - dx, my - dy, mx + dx, my + dy, stopsJson, commit);
       }
     }
-    state.refreshUI();
+    if (commit) state.recordHistory('Apply gradient');
+    await state.refreshUI();
     state.render();
   }
 
-  // Stroke style controls
-  const strokeW = document.getElementById('fs-stroke-w');
-  strokeW.addEventListener('change', () => {
-    state.defaultStrokeW = Number(strokeW.value) || 0;
+  // Stroke Style & Markers
+  document.getElementById('fs-stroke-w').addEventListener('change', (e) => {
+    state.defaultStrokeW = Number(e.target.value) || 0;
     applyStyleToSelection('stroke-width', String(state.defaultStrokeW), true);
   });
   document.getElementById('fs-stroke-dash').addEventListener('change', (e) => {
@@ -150,18 +216,43 @@ export function initDialogs(actions) {
       applyStyleToSelection('stroke-linejoin', btn.dataset.join, true);
     });
   });
+  for (const pos of ['start', 'mid', 'end']) {
+    document.getElementById(`fs-marker-${pos}`).addEventListener('change', async (e) => {
+      if (!state.engine || !state.selectedIds.length) return;
+      for (const id of state.selectedIds) await state.engine.call('setMarker', id, pos, e.target.value);
+      state.recordHistory(`Set ${pos} marker`);
+      await state.refreshUI();
+      state.render();
+    });
+  }
 
-  // Blur & Opacity
+  // Blend Mode, Filter Presets & Opacity
+  document.getElementById('fs-blend').addEventListener('change', async (e) => {
+    if (!state.engine || !state.selectedIds.length) return;
+    for (const id of state.selectedIds) await state.engine.call('setBlendMode', id, e.target.value);
+    state.recordHistory(`Blend mode: ${e.target.value}`);
+    await state.refreshUI();
+    state.render();
+  });
+
+  const selFilter = document.getElementById('fs-filter-preset');
   const slBlur = document.getElementById('fs-blur');
+  const applyFilter = async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const preset = selFilter.value;
+    const amt = Number(slBlur.value);
+    for (const id of state.selectedIds) await state.engine.call('setFilterPreset', id, preset, amt);
+    state.recordHistory(`Filter: ${preset}`);
+    await state.refreshUI();
+    state.render();
+  };
+  selFilter.addEventListener('change', applyFilter);
   slBlur.addEventListener('input', () => {
     document.getElementById('fs-blur-val').textContent = Number(slBlur.value).toFixed(1);
   });
   slBlur.addEventListener('change', () => {
-    if (!state.session || !state.selectedIds.length) return;
-    const v = Number(slBlur.value);
-    for (const id of state.selectedIds) state.session.setBlur(id, v);
-    state.refreshUI();
-    state.render();
+    if (selFilter.value === 'none' && Number(slBlur.value) > 0) selFilter.value = 'blur';
+    applyFilter();
   });
 
   const slOp = document.getElementById('fs-opacity');
@@ -169,73 +260,393 @@ export function initDialogs(actions) {
     document.getElementById('fs-opacity-val').textContent = `${slOp.value}%`;
     applyStyleToSelection('opacity', String(Number(slOp.value) / 100), false);
   });
-  slOp.addEventListener('change', () => {
-    if (state.session && state.selectedIds.length) state.session.commitUndo('Change opacity');
-    state.refreshUI();
+  slOp.addEventListener('change', async () => {
+    if (state.engine && state.selectedIds.length) {
+      await state.engine.call('commitUndo', 'Change opacity');
+      state.recordHistory('Change opacity');
+      await state.refreshUI();
+    }
   });
 
-  // 4. Align & Distribute
-  document.querySelectorAll('[data-align]').forEach((btn) => {
+  // 4. Live Path Effects (LPE) Panel
+  document.getElementById('btn-lpe-add').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) {
+      state.setStatus('Select a shape or path first to add a Live Path Effect.');
+      return;
+    }
+    const effectType = document.getElementById('lpe-type-select').value;
+    const resStr = await state.engine.call('applyLpe', state.selectedIds[0], effectType, '{}');
+    if (resStr) {
+      const res = JSON.parse(resStr);
+      if (res.itemId) state.selectedIds = [res.itemId];
+      state.recordHistory(`Add LPE: ${effectType}`);
+      await state.refreshUI();
+      state.render();
+      state.setStatus(`Applied non-destructive LPE "${effectType}" to #${res.itemId}.`);
+    }
+  });
+
+  document.getElementById('btn-lpe-flatten').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    if (await state.engine.call('flattenLpe', state.selectedIds[0])) {
+      state.recordHistory('Flatten LPE');
+      await state.refreshUI();
+      state.render();
+      state.setStatus('Flattened Live Path Effects into permanent SVG path.');
+    }
+  });
+
+  // 5. Potrace Trace Bitmap Panel
+  let traceSourceCanvas = document.createElement('canvas');
+  let traceSourceDataUrl = null;
+  const tracePreview = document.getElementById('trace-preview-canvas');
+  const traceThresh = document.getElementById('trace-thresh');
+  const traceTurd = document.getElementById('trace-turd');
+  const traceAlpha = document.getElementById('trace-alpha');
+  const traceInvert = document.getElementById('trace-invert');
+
+  function updateTracePreview() {
+    if (!traceSourceCanvas.width || !traceSourceCanvas.height) return;
+    const pctx = tracePreview.getContext('2d');
+    const pw = tracePreview.width, ph = tracePreview.height;
+    pctx.fillStyle = '#ffffff';
+    pctx.fillRect(0, 0, pw, ph);
+    const sc = Math.min(pw / traceSourceCanvas.width, ph / traceSourceCanvas.height);
+    const dw = Math.round(traceSourceCanvas.width * sc);
+    const dh = Math.round(traceSourceCanvas.height * sc);
+    const ox = Math.floor((pw - dw) / 2), oy = Math.floor((ph - dh) / 2);
+    pctx.drawImage(traceSourceCanvas, ox, oy, dw, dh);
+
+    const img = pctx.getImageData(ox, oy, dw, dh);
+    const d = img.data;
+    const th = Number(traceThresh.value);
+    const inv = traceInvert.checked;
+    for (let i = 0; i < d.length; i += 4) {
+      const a = d[i + 3] / 255;
+      const lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) * a + 255 * (1 - a);
+      let dark = lum < th;
+      if (inv) dark = !dark;
+      const c = dark ? 15 : 255;
+      d[i] = d[i + 1] = d[i + 2] = c;
+      d[i + 3] = 255;
+    }
+    pctx.putImageData(img, ox, oy);
+  }
+
+  function loadTraceImageFromDataUrl(dataUrl) {
+    traceSourceDataUrl = dataUrl;
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 256;
+      const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
+      traceSourceCanvas.width = Math.max(16, Math.round(img.width * sc));
+      traceSourceCanvas.height = Math.max(16, Math.round(img.height * sc));
+      const sctx = traceSourceCanvas.getContext('2d');
+      sctx.fillStyle = '#ffffff';
+      sctx.fillRect(0, 0, traceSourceCanvas.width, traceSourceCanvas.height);
+      sctx.drawImage(img, 0, 0, traceSourceCanvas.width, traceSourceCanvas.height);
+      updateTracePreview();
+    };
+    img.src = dataUrl;
+  }
+  state.loadTraceImageFromDataUrl = loadTraceImageFromDataUrl;
+
+  function loadSampleTraceBitmap() {
+    traceSourceCanvas.width = 200;
+    traceSourceCanvas.height = 160;
+    const sctx = traceSourceCanvas.getContext('2d');
+    sctx.fillStyle = '#ffffff';
+    sctx.fillRect(0, 0, 200, 160);
+    // Draw a crisp stylized gear + star raster emblem for instant Potrace demonstration
+    sctx.fillStyle = '#111827';
+    sctx.save();
+    sctx.translate(100, 80);
+    for (let i = 0; i < 8; i++) {
+      sctx.rotate(Math.PI / 4);
+      sctx.fillRect(-12, -62, 24, 24);
+    }
+    sctx.beginPath();
+    sctx.arc(0, 0, 48, 0, Math.PI * 2);
+    sctx.fill();
+    sctx.fillStyle = '#ffffff';
+    sctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? 28 : 13;
+      const a = (i * Math.PI) / 5 - Math.PI / 2;
+      if (i === 0) sctx.moveTo(r * Math.cos(a), r * Math.sin(a));
+      else sctx.lineTo(r * Math.cos(a), r * Math.sin(a));
+    }
+    sctx.closePath();
+    sctx.fill();
+    sctx.restore();
+    traceSourceDataUrl = traceSourceCanvas.toDataURL('image/png');
+    updateTracePreview();
+  }
+  loadSampleTraceBitmap();
+
+  document.getElementById('btn-trace-upload').addEventListener('click', () => document.getElementById('file-trace-input').click());
+  document.getElementById('file-trace-input').addEventListener('change', (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => loadTraceImageFromDataUrl(reader.result);
+    reader.readAsDataURL(f);
+    e.target.value = '';
+  });
+  document.getElementById('btn-trace-sample').addEventListener('click', loadSampleTraceBitmap);
+
+  traceThresh.addEventListener('input', () => {
+    document.getElementById('trace-thresh-val').textContent = traceThresh.value;
+    updateTracePreview();
+  });
+  traceTurd.addEventListener('input', () => {
+    document.getElementById('trace-turd-val').textContent = traceTurd.value;
+  });
+  traceAlpha.addEventListener('input', () => {
+    document.getElementById('trace-alpha-val').textContent = Number(traceAlpha.value).toFixed(2);
+  });
+  traceInvert.addEventListener('change', updateTracePreview);
+
+  document.getElementById('btn-trace-run').addEventListener('click', async () => {
+    if (!state.engine || !traceSourceCanvas.width) return;
+    const sctx = traceSourceCanvas.getContext('2d');
+    const img = sctx.getImageData(0, 0, traceSourceCanvas.width, traceSourceCanvas.height);
+    const bytes = new Uint8Array(img.data.buffer.slice(0));
+    const fill = document.getElementById('trace-fill').value || '#0f172a';
+    const w = traceSourceCanvas.width, h = traceSourceCanvas.height;
+    const targetW = Math.min(260, state.docWidth * 0.45);
+    const targetH = targetW * (h / w);
+    const tx = (state.docWidth - targetW) / 2;
+    const ty = (state.docHeight - targetH) / 2;
+
+    state.setStatus('Tracing bitmap via C++ libpotrace in Web Worker…');
+    const id = await state.engine.callTransfer(
+      'traceBitmap',
+      [bytes, w, h, Number(traceThresh.value), traceInvert.checked, Number(traceTurd.value), Number(traceAlpha.value), fill, tx, ty, targetW, targetH],
+      [bytes.buffer]
+    );
+    if (id) {
+      state.selectedIds = [id];
+      state.recordHistory('Trace Bitmap (Potrace)');
+      await state.refreshUI();
+      state.render();
+      state.setStatus(`Traced bitmap to editable vector path #${id} via C++ Potrace.`);
+    } else {
+      state.setStatus('Potrace found no contours at current threshold.');
+    }
+  });
+
+  document.getElementById('btn-trace-embed').addEventListener('click', async () => {
+    if (!state.engine || !traceSourceDataUrl) return;
+    const w = traceSourceCanvas.width, h = traceSourceCanvas.height;
+    const id = await state.engine.call('addImage', traceSourceDataUrl, (state.docWidth - w) / 2, (state.docHeight - h) / 2, w, h);
+    if (id) {
+      state.selectedIds = [id];
+      state.recordHistory('Embed raster image');
+      await state.refreshUI();
+      state.render();
+    }
+  });
+
+  // 6. Text & Fonts Dialog + Google Fonts Loader
+  const txtFontSel = document.getElementById('txt-font-select');
+  const txtSize = document.getElementById('txt-size');
+  const txtArea = document.getElementById('txt-content-area');
+  const txtLS = document.getElementById('txt-letter-spacing');
+
+  txtFontSel.addEventListener('change', () => {
+    state.textFont = txtFontSel.value;
+    if (state.selectedIds.length) applyStyleToSelection('font-family', `'${state.textFont}',sans-serif`, true);
+  });
+  txtSize.addEventListener('change', () => {
+    state.textSize = Math.max(6, Number(txtSize.value) || 24);
+    if (state.selectedIds.length) applyStyleToSelection('font-size', `${state.textSize}px`, true);
+  });
+  document.getElementById('txt-btn-bold').addEventListener('click', (e) => {
+    state.textBold = !state.textBold;
+    e.currentTarget.classList.toggle('active', state.textBold);
+    if (state.selectedIds.length) applyStyleToSelection('font-weight', state.textBold ? 'bold' : 'normal', true);
+  });
+  document.getElementById('txt-btn-italic').addEventListener('click', (e) => {
+    state.textItalic = !state.textItalic;
+    e.currentTarget.classList.toggle('active', state.textItalic);
+    if (state.selectedIds.length) applyStyleToSelection('font-style', state.textItalic ? 'italic' : 'normal', true);
+  });
+  document.querySelectorAll('#txt-align-group button').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (!state.session || !state.selectedIds.length) return;
+      state.textAlign = btn.dataset.talign;
+      document.querySelectorAll('#txt-align-group button').forEach((b) => b.classList.toggle('active', b === btn));
+      if (state.selectedIds.length) applyStyleToSelection('text-anchor', state.textAlign, true);
+    });
+  });
+  txtLS.addEventListener('input', () => {
+    document.getElementById('txt-letter-spacing-val').textContent = txtLS.value;
+    if (state.selectedIds.length) applyStyleToSelection('letter-spacing', `${txtLS.value}px`, false);
+  });
+  txtLS.addEventListener('change', async () => {
+    if (state.engine && state.selectedIds.length) {
+      await state.engine.call('commitUndo', 'Letter spacing');
+      state.recordHistory('Letter spacing');
+    }
+  });
+  document.getElementById('btn-txt-apply').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
+    if (obj && obj.isText) {
+      await state.engine.call('setTextContent', obj.id, txtArea.value);
+      state.recordHistory('Update text');
+      await state.refreshUI();
+      state.render();
+    } else if (txtArea.value.trim()) {
+      const id = await state.engine.call('addText', 80, 120, txtArea.value, state.textSize, state.textFont, state.defaultFill);
+      if (id) {
+        state.selectedIds = [id];
+        state.recordHistory('Create text');
+        await state.refreshUI();
+        state.render();
+      }
+    }
+  });
+
+  const gfContainer = document.getElementById('gfonts-list');
+  for (const gf of GOOGLE_FONT_PRESETS) {
+    const b = document.createElement('button');
+    b.textContent = `+ ${gf.name}`;
+    b.addEventListener('click', async () => {
+      if (!state.engine) return;
+      b.disabled = true;
+      b.textContent = `Loading ${gf.name}…`;
+      try {
+        const resp = await fetch(gf.url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        await state.engine.call('addFont', gf.file, bin);
+        state.fonts = JSON.parse(await state.engine.call('listFonts'));
+        state.textFont = gf.name;
+        if (state.selectedIds.length) await applyStyleToSelection('font-family', `'${gf.name}',sans-serif`, true);
+        await state.refreshUI();
+        state.render();
+        b.textContent = `✓ ${gf.name}`;
+        state.setStatus(`Loaded Google Font "${gf.name}" into Fontconfig VFS.`);
+      } catch (err) {
+        b.disabled = false;
+        b.textContent = `+ ${gf.name}`;
+        state.setStatus(`Could not download ${gf.name}: ${err.message}`);
+      }
+    });
+    gfContainer.appendChild(b);
+  }
+
+  // 7. Align & Distribute + Smart Snapping Controls
+  document.querySelectorAll('[data-align]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!state.engine || !state.selectedIds.length) return;
       const rel = document.getElementById('align-relative').value;
-      state.session.alignObjects(state.selectedIds.join(','), btn.dataset.align, rel);
-      state.refreshUI();
+      await state.engine.call('alignObjects', state.selectedIds.join(','), btn.dataset.align, rel);
+      state.recordHistory(`Align ${btn.dataset.align}`);
+      await state.refreshUI();
       state.render();
     });
   });
   document.querySelectorAll('[data-distribute]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (!state.session || state.selectedIds.length < 3) {
+    btn.addEventListener('click', async () => {
+      if (!state.engine || state.selectedIds.length < 3) {
         state.setStatus('Select at least 3 objects to distribute.');
         return;
       }
-      state.session.distributeObjects(state.selectedIds.join(','), btn.dataset.distribute);
-      state.refreshUI();
+      await state.engine.call('distributeObjects', state.selectedIds.join(','), btn.dataset.distribute);
+      state.recordHistory('Distribute');
+      await state.refreshUI();
       state.render();
     });
   });
 
-  // 5. Document & Export Dialog
-  document.getElementById('btn-doc-resize').addEventListener('click', () => {
-    if (!state.session) return;
+  const bindSnapChk = (elId, key) => {
+    const el = document.getElementById(elId);
+    el.addEventListener('change', () => {
+      state.snapConfig[key] = el.checked;
+      if (key === 'enabled') document.getElementById('cmd-snap').classList.toggle('active', el.checked);
+    });
+  };
+  bindSnapChk('snap-master', 'enabled');
+  bindSnapChk('snap-nodes', 'nodes');
+  bindSnapChk('snap-bbox', 'bbox');
+  bindSnapChk('snap-guides', 'guides');
+  bindSnapChk('snap-page', 'page');
+  bindSnapChk('snap-grid', 'grid');
+  document.getElementById('snap-grid-step').addEventListener('change', (e) => {
+    state.gridStep = Math.max(4, Number(e.target.value) || 20);
+    state.redrawOverlays();
+  });
+
+  // 8. History & Autosave Controls
+  document.getElementById('btn-autosave-now').addEventListener('click', async () => {
+    if (!state.engine) return;
+    const svg = await state.engine.call('exportSvg');
+    await saveAutosave(svg);
+    state.lastAutosaveTs = Date.now();
+    renderHistoryPanel();
+    state.setStatus('Saved document to IndexedDB.');
+  });
+  state.renderHistoryPanel = renderHistoryPanel;
+
+  // 9. Multi-Page Manager & Export
+  document.getElementById('btn-add-page').addEventListener('click', async () => {
+    if (!state.engine) return;
+    let rightMost = 0;
+    for (const pg of state.pages) rightMost = Math.max(rightMost, pg.x + pg.width);
+    const nx = rightMost + 40;
+    const pid = await state.engine.call('addPage', nx, 0, state.docWidth, state.docHeight, `Page ${state.pages.length + 1}`);
+    if (pid) state.selectedPageId = pid;
+    state.recordHistory('Add Page');
+    await state.refreshUI();
+    state.render();
+    state.setStatus(`Added Page ${state.pages.length} at X=${Math.round(nx)}.`);
+  });
+  document.getElementById('btn-page-tool').addEventListener('click', () => state.setTool('page'));
+
+  document.getElementById('btn-doc-resize').addEventListener('click', async () => {
+    if (!state.engine) return;
     const w = Number(document.getElementById('doc-w').value) || 800;
     const h = Number(document.getElementById('doc-h').value) || 600;
-    state.session.setDocumentSize(w, h);
+    await state.engine.call('setDocumentSize', w, h);
+    state.recordHistory(`Resize ${w}×${h}`);
+    await state.refreshUI();
     state.fitPage();
-    state.refreshUI();
   });
   document.querySelectorAll('[data-docpreset]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      if (!state.session) return;
+    btn.addEventListener('click', async () => {
+      if (!state.engine) return;
       const [w, h] = btn.dataset.docpreset.split(',').map(Number);
       document.getElementById('doc-w').value = w;
       document.getElementById('doc-h').value = h;
-      state.session.setDocumentSize(w, h);
+      await state.engine.call('setDocumentSize', w, h);
+      state.recordHistory(`Resize ${w}×${h}`);
+      await state.refreshUI();
       state.fitPage();
-      state.refreshUI();
     });
   });
-  document.getElementById('btn-export-png-custom').addEventListener('click', () => {
-    if (!state.session) return;
+  document.getElementById('btn-export-png-custom').addEventListener('click', async () => {
+    if (!state.engine) return;
     const dpi = Number(document.getElementById('export-dpi').value) || 96;
-    const view = state.session.exportPng(dpi);
-    const bytes = new Uint8Array(view.length);
-    bytes.set(view);
-    downloadBlob(new Blob([bytes], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
+    const buf = await state.engine.exportBinary('exportPng', dpi);
+    downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
   });
 
-  // 6. XML Editor
-  document.getElementById('btn-xml-refresh').addEventListener('click', () => {
-    if (state.session) document.getElementById('xml-editor').value = state.session.exportSvg();
+  // 10. XML Editor
+  document.getElementById('btn-xml-refresh').addEventListener('click', async () => {
+    if (state.engine) document.getElementById('xml-editor').value = await state.engine.call('exportSvg');
   });
-  document.getElementById('btn-xml-apply').addEventListener('click', () => {
-    if (!state.session) return;
+  document.getElementById('btn-xml-apply').addEventListener('click', async () => {
+    if (!state.engine) return;
     const src = document.getElementById('xml-editor').value;
-    if (state.session.loadSvg(src)) {
+    if (await state.engine.call('loadSvg', src)) {
       state.selectedIds = [];
       state.nodeEditId = null;
-      state.refreshUI();
+      state.recordHistory('Apply XML edit');
+      await state.refreshUI();
       state.render();
       state.setStatus('Applied XML changes to SPDocument.');
     } else {
@@ -243,16 +654,13 @@ export function initDialogs(actions) {
     }
   });
 
-  // 7. Bottom Color Swatch Palette Strip
+  // 11. Bottom Color Swatch Palette Strip
   const palEl = document.getElementById('palette-bar');
   const noneBtn = document.createElement('button');
   noneBtn.className = 'swatch none-swatch';
   noneBtn.title = 'None (Click: clear Fill · Shift+Click: clear Stroke)';
   noneBtn.textContent = '✕';
-  noneBtn.addEventListener('click', (e) => {
-    const prop = e.shiftKey ? 'stroke' : 'fill';
-    applyStyleToSelection(prop, 'none', true);
-  });
+  noneBtn.addEventListener('click', (e) => applyStyleToSelection(e.shiftKey ? 'stroke' : 'fill', 'none', true));
   palEl.appendChild(noneBtn);
 
   for (const hex of PALETTE) {
@@ -269,11 +677,11 @@ export function initDialogs(actions) {
     palEl.appendChild(sw);
   }
 
-  // 8. Status Bar Layer & Zoom Selectors
-  document.getElementById('status-layer-select').addEventListener('change', (e) => {
-    if (state.session && e.target.value) {
-      state.session.setActiveLayer(e.target.value);
-      state.refreshUI();
+  // 12. Status Bar Layer & Zoom Selectors
+  document.getElementById('status-layer-select').addEventListener('change', async (e) => {
+    if (state.engine && e.target.value) {
+      await state.engine.call('setActiveLayer', e.target.value);
+      await state.refreshUI();
     }
   });
   document.getElementById('status-zoom-select').addEventListener('change', (e) => {
@@ -283,8 +691,7 @@ export function initDialogs(actions) {
       const z = Number(e.target.value);
       if (z > 0) {
         const vp = document.getElementById('viewport');
-        const cx = vp.clientWidth / 2;
-        const cy = vp.clientHeight / 2;
+        const cx = vp.clientWidth / 2, cy = vp.clientHeight / 2;
         state.panX = cx - ((cx - state.panX) / state.zoom) * z;
         state.panY = cy - ((cy - state.panY) / state.zoom) * z;
         state.zoom = z;
@@ -294,37 +701,296 @@ export function initDialogs(actions) {
   });
 
   state.refreshUI = () => refreshUI(actions);
-  state.setStatus = (msg) => {
-    document.getElementById('status-msg').textContent = msg;
-  };
+  state.setStatus = (msg) => { document.getElementById('status-msg').textContent = msg; };
 }
 
-export function openDialog(name) {
+export async function openDialog(name) {
   state.activeDialog = name;
   document.querySelectorAll('.dock-tab').forEach((b) => b.classList.toggle('active', b.dataset.dialog === name));
   document.querySelectorAll('.dock-pane').forEach((p) => p.classList.toggle('active', p.id === `dlg-${name}`));
-  if (name === 'xml' && state.session) {
-    document.getElementById('xml-editor').value = state.session.exportSvg();
+  if (name === 'xml' && state.engine && state.engine.ready) {
+    document.getElementById('xml-editor').value = await state.engine.call('exportSvg');
   }
+  if (name === 'history') renderHistoryPanel();
+  if (name === 'lpe') renderLpePanel();
+  if (name === 'doc') renderPageList();
 }
 
-export function applyStyleToSelection(prop, val, commit) {
-  if (!state.session) return;
+export async function applyStyleToSelection(prop, val, commit) {
+  if (!state.engine || !state.engine.ready) return;
   if (!state.selectedIds.length) {
-    state.refreshUI();
+    await state.refreshUI();
     return;
   }
   for (const id of state.selectedIds) {
-    if (commit) state.session.setStyleProperty(id, prop, val);
-    else state.session.setStylePropertyLive(id, prop, val);
+    if (commit) await state.engine.call('setStyleProperty', id, prop, val);
+    else state.engine.call('setStylePropertyLive', id, prop, val);
   }
-  if (commit) state.refreshUI();
+  if (commit) {
+    state.recordHistory(`Set ${prop}`);
+    await state.refreshUI();
+  }
   state.render();
 }
 
 function parsePaintVal(raw) {
   if (!raw) return 'none';
   return raw.replace(/^(?:fill|stroke)\s*:\s*/i, '').replace(/;\s*$/, '').trim() || 'none';
+}
+
+function renderGradStopsUI() {
+  const bar = document.getElementById('grad-preview-bar');
+  const list = document.getElementById('grad-stop-list');
+  if (!bar || !list) return;
+  const cssStops = state.gradStops.map((s) => `${s.color} ${Math.round(s.offset * 100)}%`).join(', ');
+  bar.style.background = `linear-gradient(90deg, ${cssStops})`;
+  list.innerHTML = '';
+
+  state.gradStops.forEach((st, idx) => {
+    const row = document.createElement('div');
+    row.className = 'grad-stop-row' + (idx === state.selectedGradStop ? ' active' : '');
+    const col = document.createElement('input');
+    col.type = 'color';
+    col.value = /^#[0-9a-f]{6}$/i.test(st.color) ? st.color : '#38bdf8';
+    col.addEventListener('change', async () => {
+      st.color = col.value;
+      if (state.activeGradient && state.activeGradient.stops[idx]) state.activeGradient.stops[idx].color = col.value;
+      renderGradStopsUI();
+      if (state.selectedIds.length && state.activeGradient) {
+        const g = state.activeGradient;
+        const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+        if (g.type === 'radial') await state.engine.call('setRadialGradientStops', state.selectedIds[0], prop, g.cx, g.cy, g.r, JSON.stringify(state.gradStops), true);
+        else await state.engine.call('setLinearGradientStops', state.selectedIds[0], prop, g.x1, g.y1, g.x2, g.y2, JSON.stringify(state.gradStops), true);
+        state.recordHistory('Edit gradient stop');
+        await state.refreshUI();
+        state.render();
+      }
+    });
+    const off = document.createElement('input');
+    off.type = 'range';
+    off.min = '0'; off.max = '100';
+    off.value = String(Math.round(st.offset * 100));
+    const pct = document.createElement('span');
+    pct.textContent = `${Math.round(st.offset * 100)}%`;
+    off.addEventListener('input', () => {
+      st.offset = Number(off.value) / 100;
+      pct.textContent = `${off.value}%`;
+      const s = state.gradStops.map((x) => `${x.color} ${Math.round(x.offset * 100)}%`).join(', ');
+      bar.style.background = `linear-gradient(90deg, ${s})`;
+    });
+    off.addEventListener('change', async () => {
+      state.gradStops.sort((a, b) => a.offset - b.offset);
+      renderGradStopsUI();
+      if (state.selectedIds.length && state.activeGradient) {
+        const g = state.activeGradient;
+        const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+        if (g.type === 'radial') await state.engine.call('setRadialGradientStops', state.selectedIds[0], prop, g.cx, g.cy, g.r, JSON.stringify(state.gradStops), true);
+        else await state.engine.call('setLinearGradientStops', state.selectedIds[0], prop, g.x1, g.y1, g.x2, g.y2, JSON.stringify(state.gradStops), true);
+        state.recordHistory('Move gradient stop');
+        await state.refreshUI();
+        state.render();
+      }
+    });
+    row.append(col, off, pct);
+    if (state.gradStops.length > 2) {
+      const del = document.createElement('button');
+      del.textContent = '✕';
+      del.title = 'Remove stop';
+      del.addEventListener('click', () => {
+        state.gradStops.splice(idx, 1);
+        renderGradStopsUI();
+      });
+      row.appendChild(del);
+    }
+    row.addEventListener('click', () => {
+      state.selectedGradStop = idx;
+      renderGradStopsUI();
+      state.redrawOverlays();
+    });
+    list.appendChild(row);
+  });
+}
+
+function renderLpePanel() {
+  const list = document.getElementById('lpe-active-list');
+  if (!list) return;
+  list.innerHTML = '';
+
+  const primaryId = state.selectedIds[0];
+  if (!primaryId) {
+    list.innerHTML = '<p class="hint">Select a shape or path to view or add Live Path Effects.</p>';
+    return;
+  }
+  if (!state.activeLpes.length) {
+    list.innerHTML = `<p class="hint">No Live Path Effects on <code>#${primaryId}</code> yet. Pick one above and click <strong>+ Add Effect</strong>.</p>`;
+    return;
+  }
+
+  for (const lpe of state.activeLpes) {
+    const schema = LPE_SCHEMAS[lpe.effect] || { name: lpe.effect, fields: [] };
+    const card = document.createElement('div');
+    card.className = 'lpe-card';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'lpe-card-hdr';
+    const vis = document.createElement('button');
+    const isVis = lpe.is_visible !== 'false' && lpe.is_visible !== '0';
+    vis.textContent = isVis ? '👁' : '◌';
+    vis.title = isVis ? 'Disable effect' : 'Enable effect';
+    vis.addEventListener('click', async () => {
+      await state.engine.call('updateLpe', primaryId, lpe.id, JSON.stringify({ is_visible: isVis ? 'false' : 'true' }));
+      state.recordHistory('Toggle LPE');
+      await state.refreshUI();
+      state.render();
+    });
+    const title = document.createElement('span');
+    title.className = 'lpe-title';
+    title.textContent = schema.name;
+    const rem = document.createElement('button');
+    rem.className = 'danger';
+    rem.textContent = '✕';
+    rem.title = 'Remove LPE';
+    rem.addEventListener('click', async () => {
+      await state.engine.call('removeLpe', primaryId, lpe.id);
+      state.recordHistory(`Remove LPE ${lpe.effect}`);
+      await state.refreshUI();
+      state.render();
+    });
+    hdr.append(vis, title, rem);
+    card.appendChild(hdr);
+
+    for (const f of schema.fields) {
+      const curVal = lpe[f.key] ?? f.def;
+      if (f.type === 'range') {
+        const row = document.createElement('div');
+        row.className = 'slider-row';
+        const lbl = document.createElement('label');
+        lbl.textContent = f.label;
+        const inp = document.createElement('input');
+        inp.type = 'range';
+        inp.min = String(f.min); inp.max = String(f.max); inp.step = String(f.step);
+        inp.value = String(curVal);
+        const valSpan = document.createElement('span');
+        valSpan.textContent = String(curVal);
+        inp.addEventListener('input', async () => {
+          valSpan.textContent = inp.value;
+          await state.engine.call('updateLpe', primaryId, lpe.id, JSON.stringify({ [f.key]: inp.value }));
+          state.render();
+        });
+        inp.addEventListener('change', async () => {
+          state.recordHistory(`Adjust ${f.label}`);
+          await state.refreshUI();
+        });
+        row.append(lbl, inp, valSpan);
+        card.appendChild(row);
+      } else if (f.type === 'bool') {
+        const lbl = document.createElement('label');
+        lbl.className = 'chk-lbl';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = Number(curVal) >= 0.5 || curVal === 'true';
+        chk.addEventListener('change', async () => {
+          await state.engine.call('updateLpe', primaryId, lpe.id, JSON.stringify({ [f.key]: chk.checked ? '1' : '0' }));
+          state.recordHistory(`Toggle ${f.label}`);
+          await state.refreshUI();
+          state.render();
+        });
+        lbl.append(chk, document.createTextNode(f.label));
+        card.appendChild(lbl);
+      } else if (f.type === 'select') {
+        const row = document.createElement('div');
+        row.className = 'row';
+        const lbl = document.createElement('label');
+        lbl.textContent = f.label;
+        const sel = document.createElement('select');
+        for (const optVal of f.options) {
+          const opt = document.createElement('option');
+          opt.value = optVal; opt.textContent = optVal;
+          if (String(curVal) === optVal) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.addEventListener('change', async () => {
+          await state.engine.call('updateLpe', primaryId, lpe.id, JSON.stringify({ [f.key]: sel.value }));
+          state.recordHistory(`Change ${f.label}`);
+          await state.refreshUI();
+          state.render();
+        });
+        row.append(lbl, sel);
+        card.appendChild(row);
+      }
+    }
+    list.appendChild(card);
+  }
+}
+
+function renderHistoryPanel() {
+  const statusEl = document.getElementById('autosave-status');
+  if (statusEl) {
+    statusEl.textContent = state.lastAutosaveTs
+      ? `Last saved to IndexedDB at ${new Date(state.lastAutosaveTs).toLocaleTimeString()}`
+      : 'Not yet saved to IndexedDB (saves automatically after edits).';
+  }
+  const list = document.getElementById('history-list');
+  if (!list) return;
+  list.innerHTML = '';
+  state.history.forEach((entry, idx) => {
+    const row = document.createElement('div');
+    row.className = 'history-row' + (idx === state.historyIndex ? ' current' : '') + (idx > state.historyIndex ? ' future' : '');
+    row.innerHTML = `<span>${idx + 1}. ${entry.label}</span><span class="history-time">${entry.time}</span>`;
+    row.addEventListener('click', async () => {
+      if (!state.engine || idx === state.historyIndex) return;
+      const diff = idx - state.historyIndex;
+      const steps = Math.abs(diff);
+      const method = diff < 0 ? 'undo' : 'redo';
+      for (let i = 0; i < steps; i++) {
+        const ok = await state.engine.call(method);
+        if (!ok) break;
+        state.historyIndex += diff < 0 ? -1 : 1;
+      }
+      await state.refreshUI();
+      state.render();
+      renderHistoryPanel();
+    });
+    list.appendChild(row);
+  });
+}
+
+function renderPageList() {
+  const list = document.getElementById('page-list');
+  if (!list) return;
+  list.innerHTML = '';
+  for (const pg of state.pages) {
+    const row = document.createElement('div');
+    row.className = 'page-row' + (pg.id === state.selectedPageId ? ' active' : '');
+    const lbl = document.createElement('span');
+    lbl.textContent = pg.label || pg.id;
+    const dim = document.createElement('span');
+    dim.className = 'page-dim';
+    dim.textContent = `${Math.round(pg.width)}×${Math.round(pg.height)}`;
+    row.append(lbl, dim);
+    if (pg.id !== 'root-page' && state.pages.length > 1) {
+      const del = document.createElement('button');
+      del.textContent = '✕';
+      del.title = 'Delete page';
+      del.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await state.engine.call('deletePage', pg.id);
+        state.recordHistory('Delete Page');
+        await state.refreshUI();
+        state.render();
+      });
+      row.appendChild(del);
+    }
+    row.addEventListener('click', () => {
+      state.selectedPageId = pg.id;
+      const vp = document.getElementById('viewport');
+      state.panX = Math.round(vp.clientWidth / 2 - (pg.x + pg.width / 2) * state.zoom);
+      state.panY = Math.round(vp.clientHeight / 2 - (pg.y + pg.height / 2) * state.zoom);
+      renderPageList();
+      state.render();
+    });
+    list.appendChild(row);
+  }
 }
 
 function syncFillStrokeControls() {
@@ -344,6 +1010,11 @@ function syncFillStrokeControls() {
     document.getElementById('fs-s-val').textContent = `${s}%`;
     document.getElementById('fs-l-val').textContent = `${l}%`;
   }
+
+  if (state.activeGradient && Array.isArray(state.activeGradient.stops) && state.activeGradient.stops.length >= 2) {
+    state.gradStops = state.activeGradient.stops.map((s) => ({ offset: s.offset, color: s.color }));
+  }
+  renderGradStopsUI();
 
   if (primary) {
     document.getElementById('fs-stroke-w').value = Number(primary.strokeWidth || 0).toFixed(1);
@@ -382,9 +1053,7 @@ export function renderToolControls(actions) {
     l.textContent = label;
     const inp = document.createElement('input');
     inp.type = 'number';
-    inp.step = String(step);
-    inp.min = String(min);
-    inp.max = String(max);
+    inp.step = String(step); inp.min = String(min); inp.max = String(max);
     inp.value = Number(val).toFixed(step < 1 ? 1 : 0);
     inp.addEventListener('change', () => onChange(Number(inp.value)));
     g.append(l, inp);
@@ -399,19 +1068,22 @@ export function renderToolControls(actions) {
     bar.appendChild(b);
     return b;
   };
+  const addHint = (text) => {
+    const h = document.createElement('span');
+    h.className = 'tc-label';
+    h.textContent = text;
+    bar.appendChild(h);
+  };
 
   if (state.tool === 'select') {
     addBadge(state.selectMode === 'rotate' ? 'Select (Rotate)' : 'Select (Scale)');
     const primaryId = state.selectedIds[0];
-    let b = { x: 0, y: 0, width: 0, height: 0 };
-    if (primaryId && state.session) {
-      const bj = state.session.getObjectBBox(primaryId);
-      if (bj && bj !== 'null') b = JSON.parse(bj);
-    }
-    const applyGeom = () => {
-      if (!primaryId || !state.session) return;
-      state.session.setObjectBBox(primaryId, Number(inX.value), Number(inY.value), Number(inW.value), Number(inH.value));
-      state.refreshUI();
+    const b = (primaryId && state.bboxes[primaryId]) ? state.bboxes[primaryId] : { x: 0, y: 0, width: 0, height: 0 };
+    const applyGeom = async () => {
+      if (!primaryId || !state.engine) return;
+      await state.engine.call('setObjectBBox', primaryId, Number(inX.value), Number(inY.value), Number(inW.value), Number(inH.value));
+      state.recordHistory('Set geometry');
+      await state.refreshUI();
       state.render();
     };
     const inX = addNum('X:', b.x, 1, applyGeom);
@@ -420,18 +1092,22 @@ export function renderToolControls(actions) {
     const inH = addNum('H:', b.height, 1, applyGeom, 1);
     if (!primaryId) { inX.disabled = inY.disabled = inW.disabled = inH.disabled = true; }
     addSep();
-    addBtn(state.selectMode === 'scale' ? 'Mode: Scale ⇄ Rotate' : 'Mode: Rotate ⇄ Scale', () => {
+    addBtn(state.selectMode === 'scale' ? 'Scale ⇄ Rotate' : 'Rotate ⇄ Scale', () => {
       state.selectMode = state.selectMode === 'scale' ? 'rotate' : 'scale';
       renderToolControls(actions);
-      state.render();
+      state.redrawOverlays();
     }, state.selectMode === 'rotate');
-  } else if (state.tool === 'node') {
-    addBadge('Node Tool (2Geom)');
-    addBtn('Object → Path', () => actions['obj-to-path']());
-    addBtn('Simplify', () => actions['path-simplify']());
-    addBtn('Reverse', () => actions['path-reverse']());
     addSep();
-    addBtn('Make Smooth', () => {
+    addBtn('Clip', () => actions['clip-set']());
+    addBtn('Mask', () => actions['mask-set']());
+    addBtn('Clone', () => actions['clone-create']());
+  } else if (state.tool === 'node') {
+    addBadge(`Node Tool (${state.selectedNodes.size} sel)`);
+    addBtn('Object → Path', () => actions['obj-to-path']());
+    addBtn('Stroke → Path', () => actions['stroke-to-path']());
+    addBtn('Simplify', () => actions['path-simplify']());
+    addSep();
+    addBtn('Smooth', async () => {
       if (!state.selectedNode || !state.nodeEditId) return;
       const { subIdx, nodeIdx } = state.selectedNode;
       const sub = state.nodeSubpaths[subIdx];
@@ -439,70 +1115,131 @@ export function renderToolControls(actions) {
       const n = sub.nodes[nodeIdx];
       const prev = sub.nodes[(nodeIdx - 1 + sub.nodes.length) % sub.nodes.length];
       const next = sub.nodes[(nodeIdx + 1) % sub.nodes.length];
-      const dx = (next.x - prev.x) * 0.2;
-      const dy = (next.y - prev.y) * 0.2;
-      n.inX = n.x - dx; n.inY = n.y - dy;
-      n.outX = n.x + dx; n.outY = n.y + dy;
-      const newId = state.session.setPathD(state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
+      const dx = (next.x - prev.x) * 0.2, dy = (next.y - prev.y) * 0.2;
+      n.inX = n.x - dx; n.inY = n.y - dy; n.outX = n.x + dx; n.outY = n.y + dy;
+      const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
       if (newId) { state.nodeEditId = newId; state.selectedIds = [newId]; }
-      state.refreshUI();
-      state.render();
+      state.recordHistory('Smooth node');
+      await state.refreshUI(); state.render();
     });
-    addBtn('Make Corner', () => {
+    addBtn('Corner', async () => {
       if (!state.selectedNode || !state.nodeEditId) return;
       const { subIdx, nodeIdx } = state.selectedNode;
       const n = state.nodeSubpaths[subIdx]?.nodes[nodeIdx];
       if (!n) return;
       n.inX = n.x; n.inY = n.y; n.outX = n.x; n.outY = n.y;
-      const newId = state.session.setPathD(state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
+      const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
       if (newId) { state.nodeEditId = newId; state.selectedIds = [newId]; }
-      state.refreshUI();
-      state.render();
+      state.recordHistory('Corner node');
+      await state.refreshUI(); state.render();
     });
-    addBtn('Delete Node', () => {
-      if (!state.selectedNode || !state.nodeEditId) return;
-      const { subIdx, nodeIdx } = state.selectedNode;
-      const sub = state.nodeSubpaths[subIdx];
-      if (!sub || sub.nodes.length <= 2) return;
-      sub.nodes.splice(nodeIdx, 1);
+    addBtn('Delete Nodes', async () => {
+      if (!state.nodeEditId) return;
+      const keys = state.selectedNodes.size ? Array.from(state.selectedNodes)
+        : (state.selectedNode ? [`${state.selectedNode.subIdx}:${state.selectedNode.nodeIdx}`] : []);
+      if (!keys.length) return;
+      const grouped = new Map();
+      for (const k of keys) {
+        const [si, ni] = k.split(':').map(Number);
+        if (!grouped.has(si)) grouped.set(si, []);
+        grouped.get(si).push(ni);
+      }
+      for (const [si, idxs] of grouped.entries()) {
+        const sub = state.nodeSubpaths[si];
+        if (!sub) continue;
+        idxs.sort((a, b) => b - a);
+        for (const ni of idxs) {
+          if (sub.nodes.length > 2) sub.nodes.splice(ni, 1);
+        }
+      }
       state.selectedNode = null;
-      const newId = state.session.setPathD(state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
+      state.selectedNodes = new Set();
+      const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
       if (newId) { state.nodeEditId = newId; state.selectedIds = [newId]; }
-      state.refreshUI();
-      state.render();
+      state.recordHistory('Delete nodes');
+      await state.refreshUI(); state.render();
     });
-    addSep();
-    addBtn('Show Handles', () => {
+    addBtn('Handles', () => {
       state.showNodeHandles = !state.showNodeHandles;
       renderToolControls(actions);
-      state.render();
+      state.redrawOverlays();
     }, state.showNodeHandles);
+  } else if (state.tool === 'gradient') {
+    addBadge('Gradient Tool (G)');
+    addBtn('Linear', async () => {
+      if (!state.selectedIds.length) return;
+      state.paintMode = 'linear';
+      const b = state.bboxes[state.selectedIds[0]] || { x: 0, y: 0, width: 100, height: 100 };
+      const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+      await state.engine.call('setLinearGradientStops', state.selectedIds[0], prop, b.x, b.y, b.x + b.width, b.y + b.height, JSON.stringify(state.gradStops), true);
+      state.recordHistory('Linear gradient');
+      await state.refreshUI(); state.render();
+    }, state.activeGradient?.type === 'linear');
+    addBtn('Radial', async () => {
+      if (!state.selectedIds.length) return;
+      state.paintMode = 'radial';
+      const b = state.bboxes[state.selectedIds[0]] || { x: 0, y: 0, width: 100, height: 100 };
+      const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+      await state.engine.call('setRadialGradientStops', state.selectedIds[0], prop, b.x + b.width / 2, b.y + b.height / 2, Math.max(b.width, b.height) * 0.5, JSON.stringify(state.gradStops), true);
+      state.recordHistory('Radial gradient');
+      await state.refreshUI(); state.render();
+    }, state.activeGradient?.type === 'radial');
+    addSep();
+    addHint('Drag handles/stops · Double-click line to insert stop');
   } else if (state.tool === 'rect') {
     addBadge('Rectangle Tool');
     addNum('Corner Rx:', state.rectRx, 1, (v) => { state.rectRx = Math.max(0, v); }, 0, 200);
   } else if (state.tool === 'ellipse') {
     addBadge('Ellipse Tool');
-    const hint = document.createElement('span');
-    hint.className = 'tc-label';
-    hint.textContent = 'Drag on canvas to draw ellipse (hold Shift for circle)';
-    bar.appendChild(hint);
+    addHint('Drag on canvas to draw ellipse (hold Shift for circle)');
   } else if (state.tool === 'star') {
-    addBadge('Star / Polygon Tool');
+    addBadge('Star / Polygon');
     addNum('Corners:', state.starPoints, 1, (v) => { state.starPoints = Math.max(3, Math.min(32, Math.round(v))); }, 3, 32);
     addNum('Spoke Ratio:', state.starRatio, 0.05, (v) => { state.starRatio = Math.max(0.1, Math.min(1, v)); }, 0.1, 1);
+  } else if (state.tool === 'spiral') {
+    addBadge('Spiral Tool (I)');
+    addNum('Turns:', state.spiralTurns, 0.5, (v) => { state.spiralTurns = Math.max(0.5, Math.min(15, v)); }, 0.5, 15);
+    addNum('Divergence:', state.spiralDivergence, 0.1, (v) => { state.spiralDivergence = Math.max(0.3, Math.min(3, v)); }, 0.3, 3);
   } else if (state.tool === 'pen') {
     addBadge('Bezier Pen Tool');
     addNum('Stroke W:', state.defaultStrokeW, 0.5, (v) => { state.defaultStrokeW = Math.max(0.5, v); }, 0.5, 50);
-    addBtn('Finish Path (Enter)', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })));
+    addBtn('Finish (Enter)', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })));
     addBtn('Cancel (Esc)', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
   } else if (state.tool === 'pencil') {
     addBadge('Freehand Pencil');
     addNum('Stroke W:', state.defaultStrokeW, 0.5, (v) => { state.defaultStrokeW = Math.max(0.5, v); }, 0.5, 50);
     addNum('Smoothing:', state.pencilSmooth * 1000, 1, (v) => { state.pencilSmooth = Math.max(0.0005, v / 1000); }, 0, 40);
+  } else if (state.tool === 'calligraphy') {
+    addBadge('Calligraphy Brush (C)');
+    addNum('Width:', state.calligraphyWidth, 2, (v) => { state.calligraphyWidth = Math.max(2, Math.min(80, v)); }, 2, 80);
+    addNum('Angle°:', state.calligraphyAngle, 5, (v) => { state.calligraphyAngle = v; }, -180, 180);
+  } else if (state.tool === 'eraser') {
+    addBadge('Eraser Tool (X)');
+    addNum('Width:', state.eraserWidth, 2, (v) => { state.eraserWidth = Math.max(4, Math.min(100, v)); }, 4, 100);
+    addHint('Drag across shapes to cut out with Livarot boolean difference');
+  } else if (state.tool === 'spray') {
+    addBadge('Spray Tool (A)');
+    addNum('Spread:', state.sprayRadius, 4, (v) => { state.sprayRadius = Math.max(8, Math.min(200, v)); }, 8, 200);
+    addHint(state.selectedIds.length ? `Spraying #${state.selectedIds[0]}` : 'Select an object first!');
+  } else if (state.tool === 'measure') {
+    addBadge('Measure Tool (M)');
+    addHint('Drag between any two points to measure px, mm, ΔX, ΔY & angle');
+  } else if (state.tool === 'page') {
+    addBadge(`Page Tool (${state.pages.length} page${state.pages.length === 1 ? '' : 's'})`);
+    addBtn('+ Add Page', () => document.getElementById('btn-add-page').click());
+    if (state.selectedPageId && state.selectedPageId !== 'root-page' && state.pages.length > 1) {
+      addBtn('Delete Page', async () => {
+        await state.engine.call('deletePage', state.selectedPageId);
+        state.selectedPageId = null;
+        state.recordHistory('Delete Page');
+        await state.refreshUI(); state.render();
+      });
+    }
+    addHint('Drag corners to resize · Drag empty area to add page');
   } else if (state.tool === 'text') {
     addBadge('Text Tool (Pango + HarfBuzz)');
     const sel = document.createElement('select');
-    for (const f of ['Noto Sans', 'Noto Serif', 'Adwaita Mono']) {
+    for (const f of state.fonts) {
       const opt = document.createElement('option');
       opt.value = f; opt.textContent = f;
       if (f === state.textFont) opt.selected = true;
@@ -527,42 +1264,70 @@ export function renderToolControls(actions) {
       if (state.selectedIds.length) applyStyleToSelection('font-style', state.textItalic ? 'italic' : 'normal', true);
       renderToolControls(actions);
     }, state.textItalic);
+    addBtn('Text on Path', () => actions['text-on-path']());
   } else if (state.tool === 'dropper') {
     addBadge('Eyedropper');
-    const hint = document.createElement('span');
-    hint.className = 'tc-label';
-    hint.textContent = 'Click canvas to pick Fill color (Shift+Click to pick Stroke color)';
-    bar.appendChild(hint);
+    addHint('Click canvas to pick Fill (Shift+Click for Stroke)');
   } else if (state.tool === 'zoom') {
     addBadge('Zoom Tool');
-    addBtn('1:1 (100%)', () => actions['zoom-100']());
-    addBtn('Fit Page (5)', () => actions['zoom-fit']());
-    addBtn('Zoom In (+)', () => actions['zoom-in']());
-    addBtn('Zoom Out (−)', () => actions['zoom-out']());
+    addBtn('1:1', () => actions['zoom-100']());
+    addBtn('Fit Page', () => actions['zoom-fit']());
+    addBtn('+', () => actions['zoom-in']());
+    addBtn('−', () => actions['zoom-out']());
   } else if (state.tool === 'pan') {
     addBadge('Pan Hand Tool');
     addBtn('Fit Page', () => actions['zoom-fit']());
   }
 }
 
-export function refreshUI(actions) {
-  if (!state.session) return;
-  state.objects = JSON.parse(state.session.listObjects());
-  const validSet = new Set(state.objects.map((o) => o.id));
-  state.selectedIds = state.selectedIds.filter((id) => validSet.has(id));
+export async function refreshUI(actions) {
+  if (!state.engine || !state.engine.ready) return;
+  const snap = await state.engine.snapshot({
+    selectedIds: state.selectedIds,
+    nodeEditId: state.tool === 'node' ? state.nodeEditId : null,
+    gradId: state.selectedIds[0] || null,
+    gradProp: state.fsTab === 'stroke' ? 'stroke' : 'fill',
+    includeXml: state.activeDialog === 'xml',
+  });
 
-  // Sync document dimensions inputs
-  document.getElementById('doc-w').value = Math.round(state.session.getWidth());
-  document.getElementById('doc-h').value = Math.round(state.session.getHeight());
+  state.docWidth = snap.width || 800;
+  state.docHeight = snap.height || 600;
+  state.objects = snap.objects || [];
+  state.selectedIds = snap.selectedIds || [];
+  state.activeLayer = snap.activeLayer || '';
+  state.pages = snap.pages || [];
+  state.guides = snap.guides || [];
+  state.bboxes = snap.bboxes || {};
+  state.activeLpes = snap.activeLpes || [];
+  state.activeStyle = snap.activeStyle || '';
+  state.activeGradient = snap.activeGradient || null;
+  if (snap.nodeSubpaths) state.nodeSubpaths = snap.nodeSubpaths;
 
-  // Sync boolean buttons
+  document.getElementById('doc-w').value = Math.round(state.docWidth);
+  document.getElementById('doc-h').value = Math.round(state.docHeight);
+
   const canBool = state.selectedIds.length === 2;
   document.querySelectorAll('.bool-btn').forEach((b) => { b.disabled = !canBool; });
+
+  // Populate font select in Text dialog
+  const txtFontSel = document.getElementById('txt-font-select');
+  if (txtFontSel) {
+    txtFontSel.innerHTML = '';
+    for (const f of state.fonts) {
+      const opt = document.createElement('option');
+      opt.value = f; opt.textContent = f;
+      if (f === state.textFont) opt.selected = true;
+      txtFontSel.appendChild(opt);
+    }
+  }
+  const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
+  if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
+    document.getElementById('txt-content-area').value = await state.engine.call('getTextContent', primaryObj.id);
+  }
 
   // Sync Layers & Objects tree
   const tree = document.getElementById('obj-list');
   const layerSelect = document.getElementById('status-layer-select');
-  const activeLayer = state.session.getActiveLayer();
   tree.innerHTML = '';
   layerSelect.innerHTML = '';
 
@@ -571,39 +1336,36 @@ export function refreshUI(actions) {
       const opt = document.createElement('option');
       opt.value = obj.id;
       opt.textContent = obj.label || obj.id;
-      if (obj.id === activeLayer) opt.selected = true;
+      if (obj.id === state.activeLayer) opt.selected = true;
       layerSelect.appendChild(opt);
     }
 
     const row = document.createElement('div');
     row.className = 'obj-row'
       + (obj.isLayer ? ' layer-row' : '')
-      + (obj.isLayer && obj.id === activeLayer ? ' active-layer' : '')
+      + (obj.isLayer && obj.id === state.activeLayer ? ' active-layer' : '')
       + (state.selectedIds.includes(obj.id) ? ' selected' : '');
     row.style.paddingLeft = `${6 + obj.depth * 14}px`;
 
-    // Visibility toggle
     const eye = document.createElement('button');
     eye.className = 'obj-eye' + (obj.visible ? '' : ' off');
     eye.textContent = obj.visible ? '👁' : '◌';
-    eye.title = obj.visible ? 'Hide' : 'Show';
-    eye.addEventListener('click', (e) => {
+    eye.addEventListener('click', async (e) => {
       e.stopPropagation();
-      state.session.setObjectVisible(obj.id, !obj.visible);
-      state.refreshUI();
+      await state.engine.call('setObjectVisible', obj.id, !obj.visible);
+      state.recordHistory('Toggle visibility');
+      await state.refreshUI();
       state.render();
     });
     row.appendChild(eye);
 
-    // Lock toggle
     const lock = document.createElement('button');
     lock.className = 'obj-lock' + (obj.locked ? ' on' : '');
     lock.textContent = obj.locked ? '🔒' : '·';
-    lock.title = obj.locked ? 'Unlock' : 'Lock';
-    lock.addEventListener('click', (e) => {
+    lock.addEventListener('click', async (e) => {
       e.stopPropagation();
-      state.session.setObjectLocked(obj.id, !obj.locked);
-      state.refreshUI();
+      await state.engine.call('setObjectLocked', obj.id, !obj.locked);
+      await state.refreshUI();
     });
     row.appendChild(lock);
 
@@ -620,56 +1382,65 @@ export function refreshUI(actions) {
     name.textContent = obj.label || obj.id;
     row.appendChild(name);
 
+    if (obj.hasLpe) {
+      const b = document.createElement('span'); b.className = 'obj-badge lpe'; b.textContent = 'LPE'; row.appendChild(b);
+    }
+    if (obj.isClone) {
+      const b = document.createElement('span'); b.className = 'obj-badge clone'; b.textContent = 'USE'; row.appendChild(b);
+    }
+    if (obj.hasClip) {
+      const b = document.createElement('span'); b.className = 'obj-badge clip'; b.textContent = 'CLIP'; row.appendChild(b);
+    }
+    if (obj.hasMask) {
+      const b = document.createElement('span'); b.className = 'obj-badge clip'; b.textContent = 'MASK'; row.appendChild(b);
+    }
+
     const tag = document.createElement('span');
     tag.className = 'obj-tag';
     tag.textContent = obj.isLayer ? 'layer' : obj.tag.replace(/^svg:/, '');
     row.appendChild(tag);
 
-    row.addEventListener('click', (e) => {
+    row.addEventListener('click', async (e) => {
       if (obj.isLayer) {
-        state.session.setActiveLayer(obj.id);
-        state.refreshUI();
+        await state.engine.call('setActiveLayer', obj.id);
+        await state.refreshUI();
         return;
       }
       if (e.shiftKey) {
-        if (state.selectedIds.includes(obj.id)) {
-          state.selectedIds = state.selectedIds.filter((x) => x !== obj.id);
-        } else {
-          state.selectedIds = [...state.selectedIds, obj.id];
-        }
+        if (state.selectedIds.includes(obj.id)) state.selectedIds = state.selectedIds.filter((x) => x !== obj.id);
+        else state.selectedIds = [...state.selectedIds, obj.id];
       } else {
         state.selectedIds = [obj.id];
       }
       if (state.tool === 'node') {
         state.nodeEditId = state.selectedIds[0] || null;
-        state.nodeSubpaths = state.nodeEditId ? JSON.parse(state.session.getPathNodes(state.nodeEditId)) : [];
         state.selectedNode = null;
+        state.selectedNodes = new Set();
       }
-      state.refreshUI();
-      state.render();
+      await state.refreshUI();
+      state.redrawOverlays();
     });
 
-    row.addEventListener('dblclick', (e) => {
+    row.addEventListener('dblclick', async (e) => {
       e.stopPropagation();
       const next = prompt('Rename object / layer:', obj.label || obj.id);
       if (next && next.trim()) {
-        state.session.setObjectLabel(obj.id, next.trim());
-        state.refreshUI();
+        await state.engine.call('setObjectLabel', obj.id, next.trim());
+        state.recordHistory('Rename');
+        await state.refreshUI();
       }
     });
 
     tree.appendChild(row);
   }
 
-  // Keep node editor synced if active
-  if (state.tool === 'node' && state.nodeEditId && validSet.has(state.nodeEditId)) {
-    state.nodeSubpaths = JSON.parse(state.session.getPathNodes(state.nodeEditId));
-  }
-
   syncFillStrokeControls();
   renderToolControls(actions);
+  renderLpePanel();
+  renderPageList();
+  renderHistoryPanel();
 
-  if (state.activeDialog === 'xml') {
-    document.getElementById('xml-editor').value = state.session.exportSvg();
+  if (state.activeDialog === 'xml' && snap.xml !== null) {
+    document.getElementById('xml-editor').value = snap.xml;
   }
 }

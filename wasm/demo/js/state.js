@@ -1,4 +1,5 @@
 // Shared application state, sample SVG documents, and Inkscape color palette
+import { saveAutosave } from './persistence.js';
 
 export const SAMPLES = {
   showcase: `<?xml version="1.0" encoding="UTF-8"?>
@@ -39,11 +40,11 @@ export const SAMPLES = {
     <circle id="bool-circle" cx="645" cy="318" r="68"
             style="fill:#a855f7;fill-opacity:0.84;stroke:#faf5ff;stroke-width:2.5"/>
     <text id="title-text" x="62" y="96"
-          style="font-size:38px;font-family:'Noto Sans',sans-serif;fill:#f8fafc;stroke:none">Inkscape in WebAssembly</text>
+          style="font-size:38px;font-family:'Noto Sans',sans-serif;fill:#f8fafc;stroke:none">Inkscape web</text>
     <text id="subtitle-text" x="64" y="130"
-          style="font-size:17px;font-family:'Noto Sans',sans-serif;fill:#94a3b8;stroke:none">Real SPDocument + Cairo + Pango + HarfBuzz + 2Geom + Livarot</text>
+          style="font-size:17px;font-family:'Noto Sans',sans-serif;fill:#94a3b8;stroke:none">SPDocument + Cairo + Pango + 2Geom + Livarot + Potrace (WASM Worker)</text>
     <text id="hint-text" x="64" y="458"
-          style="font-size:14.5px;font-family:'Adwaita Mono',monospace;fill:#38bdf8;stroke:none">Try Node Tool (N) on the mountain, or Shift+Click shapes -> Path -> Union</text>
+          style="font-size:14px;font-family:'Adwaita Mono',monospace;fill:#38bdf8;stroke:none">Try Gradient (G), Path FX, Trace Bitmap, Guides from rulers, or Smart Snap (%)</text>
   </g>
 </svg>`,
 
@@ -55,7 +56,7 @@ export const SAMPLES = {
     <circle id="circle-a" cx="310" cy="270" r="120" style="fill:#3b82f6;fill-opacity:0.75;stroke:#1e3a8a;stroke-width:3"/>
     <circle id="circle-b" cx="450" cy="270" r="120" style="fill:#f43f5e;fill-opacity:0.75;stroke:#881337;stroke-width:3"/>
     <rect id="rect-c" x="308" y="120" width="144" height="300" rx="18" style="fill:#10b981;fill-opacity:0.65;stroke:#064e3b;stroke-width:3"/>
-    <text id="bool-label" x="175" y="70" style="font-size:24px;font-family:'Noto Sans',sans-serif;fill:#0f172a">Shift+Click two shapes -> Path -> Union / Difference / Exclusion</text>
+    <text id="bool-label" x="145" y="70" style="font-size:22px;font-family:'Noto Sans',sans-serif;fill:#0f172a">Shift+Click two shapes -> Path -> Union / Difference / Clip / Mask</text>
   </g>
 </svg>`,
 
@@ -85,7 +86,6 @@ export const SAMPLES = {
 </svg>`
 };
 
-// Classic Inkscape curated color palette strip
 export const PALETTE = [
   '#000000', '#1a1a1a', '#333333', '#4d4d4d', '#666666', '#808080', '#999999', '#b3b3b3', '#cccccc', '#e6e6e6', '#ffffff',
   '#7f1d1d', '#b91c1c', '#dc2626', '#ef4444', '#f87171', '#fca5a5',
@@ -100,57 +100,152 @@ export const PALETTE = [
   '#831843', '#be185d', '#db2777', '#ec4899', '#f472b6', '#f9a8d4'
 ];
 
+export const GOOGLE_FONT_PRESETS = [
+  { name: 'Roboto', file: 'Roboto-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/roboto/Roboto%5Bwdth%2Cwght%5D.ttf' },
+  { name: 'Playfair Display', file: 'PlayfairDisplay-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf' },
+  { name: 'Space Grotesk', file: 'SpaceGrotesk-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf' },
+  { name: 'Pacifico', file: 'Pacifico-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/pacifico/Pacifico-Regular.ttf' },
+  { name: 'JetBrains Mono', file: 'JetBrainsMono-Regular.ttf', url: 'https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf' },
+];
+
 export const state = {
-  session: null,
-  tool: 'select',          // select | node | rect | ellipse | star | pen | pencil | text | dropper | zoom | pan
+  engine: null,            // InkscapeEngineClient (Web Worker)
+  tool: 'select',          // select | node | rect | ellipse | star | spiral | pen | pencil | calligraphy | text | gradient | dropper | eraser | spray | measure | page | zoom | pan
   prevTool: 'select',
-  selectMode: 'scale',     // scale | rotate (toggled by clicking already-selected object like Inkscape!)
+  selectMode: 'scale',     // scale | rotate
   zoom: 1.0,
   panX: 40,
   panY: 30,
   checkerboard: false,
   grayscale: false,
   showGrid: false,
-  snapGrid: false,
   gridStep: 20,
   showRulers: true,
+
+  // Smart Snapping configuration
+  snapConfig: {
+    enabled: true,
+    nodes: true,
+    bbox: true,
+    page: true,
+    guides: true,
+    grid: false,
+  },
+  snapIndicator: null,     // { x, y, kind, label, hasAlignX, alignX, hasAlignY, alignY }
+
+  // Cached Worker Document Snapshot
+  docWidth: 800,
+  docHeight: 540,
+  activeLayer: '',
   selectedIds: [],
   objects: [],
+  bboxes: {},              // { id: {x, y, width, height} }
+  pages: [],               // [{ id, label, x, y, width, height }]
+  selectedPageId: null,
+  guides: [],              // [{ id, x, y, horizontal }]
+  fonts: ['Noto Sans', 'Noto Serif', 'Adwaita Mono'],
+  activeLpes: [],          // [{ id, effect, is_visible, ... }]
+  activeStyle: '',
+  activeGradient: null,    // { type, id, x1,y1,x2,y2 | cx,cy,r, stops: [{offset, color}] }
+  selectedGradStop: 0,
+
+  // Dialog & Paint State
   activeDialog: 'fill',
   fsTab: 'fill',           // fill | stroke | style
   paintMode: 'flat',       // none | flat | linear | radial
-  // Current drawing style defaults
+  gradStops: [
+    { offset: 0, color: '#38bdf8' },
+    { offset: 0.5, color: '#6366f1' },
+    { offset: 1, color: '#ec4899' },
+  ],
   defaultFill: '#3584e4',
   defaultStroke: '#0f172a',
   defaultStrokeW: 2.5,
+
   // Per-tool parameters
   rectRx: 0,
   starPoints: 5,
   starRatio: 0.45,
+  spiralTurns: 3.5,
+  spiralDivergence: 1.0,
   pencilSmooth: 0.004,
+  calligraphyWidth: 16,
+  calligraphyAngle: 35,
+  eraserWidth: 18,
+  sprayRadius: 48,
   textFont: 'Noto Sans',
   textSize: 32,
   textBold: false,
   textItalic: false,
+  textAlign: 'start',
+
+  // Clipboard (Copy / Cut / Paste / Paste Style)
+  clipboardXml: [],        // Array of XML strings
+  clipboardStyle: '',
+
+  // Undo History & Autosave
+  history: [],             // [{ label, time }]
+  historyIndex: -1,
+  lastAutosaveTs: null,
+
   // Node editing state
   nodeEditId: null,
   nodeSubpaths: [],        // [{ closed, nodes: [{x,y,inX,inY,outX,outY}] }]
-  selectedNode: null,      // { subIdx, nodeIdx }
+  selectedNode: null,      // primary { subIdx, nodeIdx }
+  selectedNodes: new Set(),// Set of "subIdx:nodeIdx"
   showNodeHandles: true,
+
   // Pen tool draft state
-  penPoints: [],           // [{ x, y, inX, inY, outX, outY }]
+  penPoints: [],
   penCursor: null,
-  // Cached rendered RGBA buffer for eyedropper
+
+  // Cached rendered ImageData for instant 60fps overlays + eyedropper
+  lastFrameImageData: null,
   lastFrameRgba: null,
   lastFrameW: 0,
   lastFrameH: 0,
+
   // Callbacks wired by modules
   render: () => {},
-  refreshUI: () => {},
+  redrawOverlays: () => {},
+  refreshUI: async () => {},
   fitPage: () => {},
   setStatus: () => {},
   setTool: () => {},
   openDialog: () => {},
+  recordHistory: () => {},
+  scheduleAutosave: () => {},
+  renderHistoryPanel: () => {},
+};
+
+let autosaveTimer = null;
+
+state.scheduleAutosave = () => {
+  if (autosaveTimer) clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(async () => {
+    if (!state.engine || !state.engine.ready) return;
+    try {
+      const svg = await state.engine.call('exportSvg');
+      if (svg) {
+        await saveAutosave(svg);
+        state.lastAutosaveTs = Date.now();
+        state.renderHistoryPanel();
+      }
+    } catch (err) {
+      console.warn('Autosave skipped:', err);
+    }
+  }, 900);
+};
+
+state.recordHistory = (label) => {
+  const now = new Date();
+  const time = now.toTimeString().slice(0, 8);
+  state.history = state.history.slice(0, state.historyIndex + 1);
+  state.history.push({ label: label || 'Edit', time });
+  if (state.history.length > 80) state.history.shift();
+  state.historyIndex = state.history.length - 1;
+  state.renderHistoryPanel();
+  state.scheduleAutosave();
 };
 
 export function hexToHsl(hex) {
@@ -201,6 +296,37 @@ export function subpathsToSvgD(subpaths) {
     }
   }
   return parts.join(' ');
+}
+
+// Convert a polyline (with optional per-point width) into a closed ribbon SVG path (Calligraphy & Eraser)
+export function polylineToRibbonD(pts, defaultHalfW, angleRad = null) {
+  if (!pts || pts.length < 2) return '';
+  const left = [];
+  const right = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const hw = p.hw ?? defaultHalfW;
+    let nx, ny;
+    if (angleRad !== null) {
+      nx = Math.cos(angleRad);
+      ny = Math.sin(angleRad);
+    } else {
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      const tx = next.x - prev.x;
+      const ty = next.y - prev.y;
+      const len = Math.hypot(tx, ty) || 1;
+      nx = -ty / len;
+      ny = tx / len;
+    }
+    left.push([p.x + nx * hw, p.y + ny * hw]);
+    right.push([p.x - nx * hw, p.y - ny * hw]);
+  }
+  const cmds = [`M ${left[0][0].toFixed(1)},${left[0][1].toFixed(1)}`];
+  for (let i = 1; i < left.length; i++) cmds.push(`L ${left[i][0].toFixed(1)},${left[i][1].toFixed(1)}`);
+  for (let i = right.length - 1; i >= 0; i--) cmds.push(`L ${right[i][0].toFixed(1)},${right[i][1].toFixed(1)}`);
+  cmds.push('Z');
+  return cmds.join(' ');
 }
 
 export function downloadBlob(blob, filename) {

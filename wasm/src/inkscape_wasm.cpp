@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Embind WebAssembly entry point wrapping Inkscape's real C++ core:
-//   SPDocument + Inkscape::Drawing + Cairo + Pango + HarfBuzz + 2Geom + Livarot + DocumentUndo
+//   SPDocument + Inkscape::Drawing + Cairo + Pango + HarfBuzz + 2Geom + Livarot + Potrace + DocumentUndo
 
 #include <emscripten/bind.h>
 #include <emscripten/val.h>
@@ -14,10 +14,12 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <cairo.h>
 #include <cairo-pdf.h>
+#include <pango/pango.h>
 #include <2geom/affine.h>
 #include <2geom/bezier-curve.h>
 #include <2geom/elliptical-arc.h>
@@ -42,16 +44,26 @@
 #include "inkscape-version.h"
 #include "libnrtype/font-factory.h"
 #include "object/sp-defs.h"
+#include "object/sp-gradient.h"
+#include "object/sp-guide.h"
 #include "object/sp-item-group.h"
 #include "object/sp-item.h"
+#include "object/sp-linear-gradient.h"
+#include "object/sp-namedview.h"
 #include "object/sp-object.h"
+#include "object/sp-page.h"
 #include "object/sp-path.h"
+#include "object/sp-radial-gradient.h"
 #include "object/sp-root.h"
 #include "object/sp-shape.h"
+#include "object/sp-stop.h"
 #include "object/sp-string.h"
 #include "object/sp-text.h"
 #include "object/sp-tspan.h"
+#include "object/sp-use.h"
+#include "page-manager.h"
 #include "path/path-boolop.h"
+#include "path/path-outline.h"
 #include "path/path-simplify.h"
 #include "style.h"
 #include "svg/svg.h"
@@ -60,11 +72,12 @@
 #include "xml/repr.h"
 #include "xml/sp-css-attr.h"
 
+#include "wasm_lpe.h"
+#include "wasm_snap_trace.h"
+
 extern "C" void glib_init(void);
 
-// In static WASM builds, libinkscape_core.a static C++ constructors may call
-// g_quark_from_string() before libglib-2.0.a's default-priority constructor
-// runs. Run glib_init() at priority 101 so quark_ht is always initialized first.
+// Run glib_init() at priority 101 so quark_ht is initialized before libinkscape_core static ctors.
 __attribute__((constructor(101)))
 static void wasm_early_glib_init()
 {
@@ -117,7 +130,41 @@ std::vector<std::string> split_csv(std::string const &csv)
     return out;
 }
 
-// Convert Cairo premultiplied ARGB32 (little-endian B, G, R, A) to straight RGBA8888 for HTML Canvas ImageData.
+struct GradStopInput {
+    double offset;
+    std::string color;
+};
+
+// Parse simple stops JSON: [{"offset":0,"color":"#38bdf8"},{"offset":1,"color":"#ec4899"}]
+std::vector<GradStopInput> parse_stops_json(std::string const &json)
+{
+    std::vector<GradStopInput> stops;
+    size_t pos = 0;
+    while ((pos = json.find('{', pos)) != std::string::npos) {
+        size_t end = json.find('}', pos);
+        if (end == std::string::npos) break;
+        std::string obj = json.substr(pos, end - pos + 1);
+        double off = 0.0;
+        std::string col = "#ffffff";
+        auto oPos = obj.find("\"offset\"");
+        if (oPos != std::string::npos) {
+            auto colon = obj.find(':', oPos);
+            if (colon != std::string::npos) off = std::atof(obj.c_str() + colon + 1);
+        }
+        auto cPos = obj.find("\"color\"");
+        if (cPos != std::string::npos) {
+            auto q1 = obj.find('"', obj.find(':', cPos));
+            if (q1 != std::string::npos) {
+                auto q2 = obj.find('"', q1 + 1);
+                if (q2 != std::string::npos) col = obj.substr(q1 + 1, q2 - q1 - 1);
+            }
+        }
+        stops.push_back({std::clamp(off, 0.0, 1.0), col});
+        pos = end + 1;
+    }
+    return stops;
+}
+
 void cairo_argb32_to_rgba(uint8_t const *src, int stride, int w, int h, std::vector<uint8_t> &dst)
 {
     dst.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
@@ -205,7 +252,6 @@ std::string collect_text_recursive(SPObject const *obj)
     return res;
 }
 
-// Convert a single 2geom curve into 1 or more cubic Bezier segments (p0, c1, c2, p3).
 struct CubicSeg {
     Geom::Point p0, c1, c2, p3;
 };
@@ -220,7 +266,6 @@ void curve_to_cubics(Geom::Curve const &c, std::vector<CubicSeg> &out)
         Geom::Point c2 = p2 + (q1 - p2) * (2.0 / 3.0);
         out.push_back({p0, c1, c2, p2});
     } else if (auto const *ea = dynamic_cast<Geom::EllipticalArc const *>(&c)) {
-        // Subdivide elliptical arc into smooth cubic segments (<= 90 deg each)
         double sweep = std::abs(ea->sweepAngle());
         int n = std::max(1, static_cast<int>(std::ceil(sweep / (M_PI / 2.0))));
         double dt = 1.0 / n;
@@ -232,7 +277,6 @@ void curve_to_cubics(Geom::Curve const &c, std::vector<CubicSeg> &out)
             Geom::Point d0 = ea->unitTangentAt(t0);
             Geom::Point d1 = ea->unitTangentAt(t1);
             double a = (sweep / n);
-            // Hermite tangent length for circular/elliptical arc segment
             Geom::Point chord = p3 - p0;
             double k = (4.0 / 3.0) * std::tan(a / 4.0);
             double scale = Geom::L2(chord) / (2.0 * std::sin(a / 2.0) + 1e-9);
@@ -242,6 +286,45 @@ void curve_to_cubics(Geom::Curve const &c, std::vector<CubicSeg> &out)
         Geom::Point p0 = c.initialPoint();
         Geom::Point p3 = c.finalPoint();
         out.push_back({p0, p0, p3, p3});
+    }
+}
+
+void write_multiline_text_children(Inkscape::XML::Document *xml_doc, Inkscape::XML::Node *text_repr,
+                                   std::string const &content, double x)
+{
+    while (auto *ch = text_repr->firstChild()) {
+        text_repr->removeChild(ch);
+    }
+    // Split on '\n'
+    std::vector<std::string> lines;
+    std::string cur;
+    for (char c : content) {
+        if (c == '\r') continue;
+        if (c == '\n') {
+            lines.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    lines.push_back(cur);
+
+    if (lines.size() == 1) {
+        auto *t = xml_doc->createTextNode(lines[0].c_str());
+        text_repr->appendChild(t);
+        Inkscape::GC::release(t);
+        return;
+    }
+
+    for (size_t i = 0; i < lines.size(); ++i) {
+        auto *ts = xml_doc->createElement("svg:tspan");
+        ts->setAttributeSvgDouble("x", x);
+        if (i > 0) ts->setAttribute("dy", "1.25em");
+        auto *t = xml_doc->createTextNode(lines[i].c_str());
+        ts->appendChild(t);
+        text_repr->appendChild(ts);
+        Inkscape::GC::release(t);
+        Inkscape::GC::release(ts);
     }
 }
 
@@ -257,6 +340,10 @@ public:
 
     ~InkscapeSession()
     {
+        if (_vp_surface) {
+            cairo_surface_destroy(_vp_surface);
+            _vp_surface = nullptr;
+        }
         _detach_drawing();
         _doc.reset();
     }
@@ -286,6 +373,7 @@ public:
         ss << R"(<?xml version="1.0" encoding="UTF-8"?>)"
            << "\n"
            << R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" )"
+           << R"(xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" )"
            << R"(width=")" << width << R"(" height=")" << height
            << R"(" viewBox="0 0 )" << width << " " << height << R"(">)"
            << "\n  <defs/>\n  <g inkscape:groupmode=\"layer\" inkscape:label=\"Layer 1\" id=\"layer1\"/>\n</svg>\n";
@@ -307,8 +395,7 @@ public:
     bool setDocumentSize(double width, double height)
     {
         if (!_doc || !_doc->getRoot() || width < 1 || height < 1) return false;
-        auto *root = _doc->getRoot();
-        auto *repr = root->getRepr();
+        auto *repr = _doc->getRoot()->getRepr();
         if (!repr) return false;
         std::ostringstream vb;
         vb << "0 0 " << width << " " << height;
@@ -336,7 +423,7 @@ public:
         }
     }
 
-    // Render document viewport into RGBA8888 buffer; returns typed_memory_view(Uint8ClampedArray).
+    // Persistent Cairo surface + Inkscape DrawingCache enabled for fast interactive rendering.
     emscripten::val renderViewport(int width, int height, double panX, double panY, double zoom, bool checkerboard)
     {
         if (width <= 0 || height <= 0) {
@@ -344,67 +431,92 @@ public:
             return emscripten::val(emscripten::typed_memory_view(_rgba_buf.size(), _rgba_buf.data()));
         }
 
-        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-        cairo_t *cr = cairo_create(surface);
+        if (!_vp_surface || _vp_w != width || _vp_h != height) {
+            if (_vp_surface) cairo_surface_destroy(_vp_surface);
+            _vp_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+            _vp_w = width;
+            _vp_h = height;
+        }
 
-        // Desk background (Inkscape dark theme desk)
+        cairo_t *cr = cairo_create(_vp_surface);
+
+        // Desk background
         cairo_set_source_rgb(cr, 0.145, 0.153, 0.173);
         cairo_paint(cr);
 
         if (_doc && _drawing) {
             _doc->ensureUpToDate();
-            double docW = _doc->getWidth().value("px");
-            double docH = _doc->getHeight().value("px");
 
-            double px0 = panX;
-            double py0 = panY;
-            double pw = docW * zoom;
-            double ph = docH * zoom;
-
-            cairo_save(cr);
-            cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.42);
-            cairo_rectangle(cr, px0 + 5, py0 + 6, pw, ph);
-            cairo_fill(cr);
-
-            cairo_rectangle(cr, px0, py0, pw, ph);
-            cairo_clip(cr);
-            if (checkerboard) {
-                auto pat = ink_cairo_pattern_create_checkerboard(0xffffffff);
-                cairo_set_source(cr, pat->cobj());
-                cairo_paint(cr);
-            } else {
-                cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-                cairo_paint(cr);
+            // Gather page rects (supports multi-page documents via PageManager!)
+            std::vector<Geom::Rect> pageRects;
+            auto &pm = _doc->getPageManager();
+            if (pm.hasPages()) {
+                for (auto *pg : pm.getPages()) {
+                    if (pg) pageRects.push_back(pg->getDocumentRect());
+                }
             }
-            cairo_restore(cr);
+            if (pageRects.empty()) {
+                pageRects.emplace_back(0.0, 0.0, _doc->getWidth().value("px"), _doc->getHeight().value("px"));
+            }
 
+            // Draw page shadows and backgrounds
+            for (auto const &pr : pageRects) {
+                double px0 = panX + pr.left() * zoom;
+                double py0 = panY + pr.top() * zoom;
+                double pw  = pr.width() * zoom;
+                double ph  = pr.height() * zoom;
+
+                cairo_save(cr);
+                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.42);
+                cairo_rectangle(cr, px0 + 5, py0 + 6, pw, ph);
+                cairo_fill(cr);
+
+                cairo_rectangle(cr, px0, py0, pw, ph);
+                cairo_clip(cr);
+                if (checkerboard) {
+                    auto pat = ink_cairo_pattern_create_checkerboard(0xffffffff);
+                    cairo_set_source(cr, pat->cobj());
+                    cairo_paint(cr);
+                } else {
+                    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+                    cairo_paint(cr);
+                }
+                cairo_restore(cr);
+            }
+
+            // Render Inkscape::Drawing (uses Inkscape's internal DrawingCache!)
             Geom::Affine affine = Geom::Scale(zoom, zoom) * Geom::Translate(panX, panY);
             _drawing->root()->setTransform(affine);
             Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, width, height);
             _drawing->update(area);
 
-            Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
-            _drawing->render(dc, area, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
+            Inkscape::DrawingContext dc(_vp_surface, Geom::Point(0, 0));
+            _drawing->render(dc, area, 0);
 
-            cairo_set_source_rgba(cr, 0.35, 0.45, 0.65, 0.55);
-            cairo_set_line_width(cr, 1.0);
-            cairo_rectangle(cr, px0 + 0.5, py0 + 0.5, pw, ph);
-            cairo_stroke(cr);
+            // Crisp page borders
+            for (auto const &pr : pageRects) {
+                double px0 = panX + pr.left() * zoom;
+                double py0 = panY + pr.top() * zoom;
+                double pw  = pr.width() * zoom;
+                double ph  = pr.height() * zoom;
+                cairo_set_source_rgba(cr, 0.35, 0.45, 0.65, 0.6);
+                cairo_set_line_width(cr, 1.0);
+                cairo_rectangle(cr, px0 + 0.5, py0 + 0.5, pw, ph);
+                cairo_stroke(cr);
+            }
         }
 
         cairo_destroy(cr);
-        cairo_surface_flush(surface);
+        cairo_surface_flush(_vp_surface);
 
         cairo_argb32_to_rgba(
-            cairo_image_surface_get_data(surface),
-            cairo_image_surface_get_stride(surface),
+            cairo_image_surface_get_data(_vp_surface),
+            cairo_image_surface_get_stride(_vp_surface),
             width, height, _rgba_buf);
 
-        cairo_surface_destroy(surface);
         return emscripten::val(emscripten::typed_memory_view(_rgba_buf.size(), _rgba_buf.data()));
     }
 
-    // Hit-test topmost unlocked visible item at canvas screen coordinates.
     std::string pickAt(double screenX, double screenY, double panX, double panY, double zoom)
     {
         if (!_doc || !_drawing || !_doc->getRoot()) return "";
@@ -422,7 +534,6 @@ public:
         return "";
     }
 
-    // Marquee selection in document coordinates: returns JSON array of intersecting item IDs.
     std::string pickInRect(double x, double y, double w, double h)
     {
         if (!_doc || !_doc->getRoot()) return "[]";
@@ -478,6 +589,65 @@ public:
         return _set_style_impl(id, prop, val, false);
     }
 
+    std::string getObjectStyle(std::string const &id)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj || !obj->getRepr()) return "";
+        char const *st = obj->getRepr()->attribute("style");
+        return st ? st : "";
+    }
+
+    bool applyStyleString(std::string const &id, std::string const &styleStr)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj || !obj->getRepr()) return false;
+        obj->getRepr()->setAttribute("style", styleStr);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Paste style"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    std::string getObjectXml(std::string const &id)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj || !obj->getRepr()) return "";
+        auto *tmpDoc = sp_repr_document_new("svg:svg");
+        auto *dup = obj->getRepr()->duplicate(tmpDoc);
+        tmpDoc->root()->appendChild(dup);
+        std::string xml = sp_repr_save_buf(tmpDoc).raw();
+        Inkscape::GC::release(dup);
+        Inkscape::GC::release(tmpDoc);
+        return xml;
+    }
+
+    std::string pasteXml(std::string const &xmlStr, double dx, double dy)
+    {
+        if (!_doc || xmlStr.empty()) return "";
+        auto *parent = _target_layer_repr();
+        if (!parent) return "";
+        auto *tmpDoc = sp_repr_read_mem(xmlStr.data(), static_cast<int>(xmlStr.size()), nullptr);
+        if (!tmpDoc || !tmpDoc->root() || !tmpDoc->root()->firstChild()) {
+            if (tmpDoc) Inkscape::GC::release(tmpDoc);
+            return "";
+        }
+        auto *src = tmpDoc->root()->firstChild();
+        auto *copy = src->duplicate(_doc->getReprDoc());
+        copy->removeAttribute("id");
+        parent->appendChild(copy);
+        auto *newObj = _doc->getObjectByRepr(copy);
+        if (auto *item = cast<SPItem>(newObj)) {
+            if (std::abs(dx) > 1e-4 || std::abs(dy) > 1e-4) {
+                _translate_item_doc(item, dx, dy);
+            }
+        }
+        std::string newId = (newObj && newObj->getId()) ? newObj->getId() : "";
+        Inkscape::GC::release(copy);
+        Inkscape::GC::release(tmpDoc);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Paste"), "");
+        _doc->ensureUpToDate();
+        return newId;
+    }
+
     bool setAttribute(std::string const &id, std::string const &attr, std::string const &val)
     {
         auto *obj = _find_obj(id);
@@ -529,8 +699,7 @@ public:
     std::string addLayer(std::string const &label)
     {
         if (!_doc || !_doc->getRoot()) return "";
-        auto *xml_doc = _doc->getReprDoc();
-        auto *repr = xml_doc->createElement("svg:g");
+        auto *repr = _doc->getReprDoc()->createElement("svg:g");
         repr->setAttribute("inkscape:groupmode", "layer");
         repr->setAttribute("inkscape:label", label);
         _doc->getRoot()->getRepr()->appendChild(repr);
@@ -543,10 +712,7 @@ public:
         return id;
     }
 
-    void setActiveLayer(std::string const &id)
-    {
-        _active_layer_id = id;
-    }
+    void setActiveLayer(std::string const &id) { _active_layer_id = id; }
 
     std::string getActiveLayer() const
     {
@@ -563,26 +729,689 @@ public:
         return "";
     }
 
+    // Clipping, Masking & Clones
+    bool setClip(std::string const &targetId, std::string const &clipId)
+    {
+        auto *target = _find_item(targetId);
+        auto *clipItem = _find_item(clipId);
+        if (!target || !clipItem || !_doc || !_doc->getDefs()) return false;
+        auto *xml_doc = _doc->getReprDoc();
+        auto *cp = xml_doc->createElement("svg:clipPath");
+        cp->setAttribute("clipPathUnits", "userSpaceOnUse");
+        auto *dup = clipItem->getRepr()->duplicate(xml_doc);
+        dup->removeAttribute("id");
+        cp->appendChild(dup);
+        _doc->getDefs()->getRepr()->appendChild(cp);
+        auto *cpObj = _doc->getObjectByRepr(cp);
+        std::string cpId = (cpObj && cpObj->getId()) ? cpObj->getId() : "";
+        Inkscape::GC::release(dup);
+        Inkscape::GC::release(cp);
+        if (cpId.empty()) return false;
+
+        target->getRepr()->setAttribute("clip-path", "url(#" + cpId + ")");
+        clipItem->deleteObject(false, false);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Set clip"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool releaseClip(std::string const &targetId)
+    {
+        auto *target = _find_item(targetId);
+        if (!target || !target->getRepr()) return false;
+        target->getRepr()->removeAttribute("clip-path");
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Release clip"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool setMask(std::string const &targetId, std::string const &maskId)
+    {
+        auto *target = _find_item(targetId);
+        auto *maskItem = _find_item(maskId);
+        if (!target || !maskItem || !_doc || !_doc->getDefs()) return false;
+        auto *xml_doc = _doc->getReprDoc();
+        auto *mk = xml_doc->createElement("svg:mask");
+        mk->setAttribute("maskUnits", "userSpaceOnUse");
+        auto *dup = maskItem->getRepr()->duplicate(xml_doc);
+        dup->removeAttribute("id");
+        mk->appendChild(dup);
+        _doc->getDefs()->getRepr()->appendChild(mk);
+        auto *mkObj = _doc->getObjectByRepr(mk);
+        std::string mkId = (mkObj && mkObj->getId()) ? mkObj->getId() : "";
+        Inkscape::GC::release(dup);
+        Inkscape::GC::release(mk);
+        if (mkId.empty()) return false;
+
+        target->getRepr()->setAttribute("mask", "url(#" + mkId + ")");
+        maskItem->deleteObject(false, false);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Set mask"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool releaseMask(std::string const &targetId)
+    {
+        auto *target = _find_item(targetId);
+        if (!target || !target->getRepr()) return false;
+        target->getRepr()->removeAttribute("mask");
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Release mask"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    std::string createClone(std::string const &id)
+    {
+        auto *item = _find_item(id);
+        if (!item || !item->getRepr() || !item->getRepr()->parent()) return "";
+        auto *use = _doc->getReprDoc()->createElement("svg:use");
+        use->setAttribute("href", "#" + id);
+        use->setAttribute("xlink:href", "#" + id);
+        item->getRepr()->parent()->addChild(use, item->getRepr());
+        auto *obj = _doc->getObjectByRepr(use);
+        if (auto *uItem = cast<SPItem>(obj)) {
+            _translate_item_doc(uItem, 24, 24);
+        }
+        std::string newId = (obj && obj->getId()) ? obj->getId() : "";
+        Inkscape::GC::release(use);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Create clone"), "");
+        _doc->ensureUpToDate();
+        return newId;
+    }
+
+    std::string unlinkClone(std::string const &id)
+    {
+        auto *use = cast<SPUse>(_find_item(id));
+        if (!use) return "";
+        auto *orig = use->get_original();
+        if (!orig || !orig->getRepr()) return "";
+        auto *parent = use->getRepr()->parent();
+        auto *copy = orig->getRepr()->duplicate(_doc->getReprDoc());
+        copy->removeAttribute("id");
+        parent->addChild(copy, use->getRepr());
+        auto *newObj = _doc->getObjectByRepr(copy);
+        if (auto *newItem = cast<SPItem>(newObj)) {
+            newItem->doWriteTransform(newItem->transform * use->transform);
+        }
+        std::string newId = (newObj && newObj->getId()) ? newObj->getId() : "";
+        Inkscape::GC::release(copy);
+        use->deleteObject(false, false);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Unlink clone"), "");
+        _doc->ensureUpToDate();
+        return newId;
+    }
+
+    // Embedded Raster Image & Potrace Trace Bitmap
+    std::string addImage(std::string const &dataUri, double x, double y, double w, double h)
+    {
+        auto *parent = _target_layer_repr();
+        if (!parent || dataUri.empty()) return "";
+        auto *repr = _doc->getReprDoc()->createElement("svg:image");
+        repr->setAttributeSvgDouble("x", x);
+        repr->setAttributeSvgDouble("y", y);
+        repr->setAttributeSvgDouble("width", std::max(1.0, w));
+        repr->setAttributeSvgDouble("height", std::max(1.0, h));
+        repr->setAttribute("href", dataUri);
+        repr->setAttribute("xlink:href", dataUri);
+        repr->setAttribute("preserveAspectRatio", "xMidYMid meet");
+        parent->appendChild(repr);
+        auto *obj = _doc->getObjectByRepr(repr);
+        std::string id = (obj && obj->getId()) ? obj->getId() : "";
+        Inkscape::GC::release(repr);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Import image"), "");
+        _doc->ensureUpToDate();
+        return id;
+    }
+
+    std::string traceBitmap(emscripten::val rgbaArray, int w, int h,
+                            int threshold, bool invert, int turdsize, double alphamax,
+                            std::string const &fill, double targetX, double targetY, double targetW, double targetH)
+    {
+        std::vector<uint8_t> bytes = emscripten::convertJSArrayToNumberVector<uint8_t>(rgbaArray);
+        if (static_cast<int>(bytes.size()) < w * h * 4) return "";
+        std::string d = InkscapeWasm::potrace_rgba_to_svg_d(bytes.data(), w, h, threshold, invert, turdsize, alphamax);
+        if (d.empty()) return "";
+
+        Geom::PathVector pv = sp_svg_read_pathv(d.c_str());
+        double sx = (targetW > 0 && w > 0) ? (targetW / w) : 1.0;
+        double sy = (targetH > 0 && h > 0) ? (targetH / h) : 1.0;
+        pv *= Geom::Scale(sx, sy) * Geom::Translate(targetX, targetY);
+        return addPath(sp_svg_write_path(pv), fill, "none", 0.0);
+    }
+
+    // Multi-Stop Gradients & On-Canvas Gradient Handle API
+    std::string getObjectGradient(std::string const &id, std::string const &prop)
+    {
+        auto *item = _find_item(id);
+        if (!item || !item->style) return "null";
+        _doc->ensureUpToDate();
+
+        auto *ps = (prop == "stroke") ? item->style->getStrokePaintServer() : item->style->getFillPaintServer();
+        auto *gr = cast<SPGradient>(ps);
+        if (!gr) return "null";
+
+        auto box = item->documentGeometricBounds();
+        if (!box) box = Geom::Rect(0, 0, 100, 100);
+
+        auto *vec = gr->getVector();
+        std::ostringstream ss;
+        if (auto *lg = cast<SPLinearGradient>(gr)) {
+            double x1 = lg->x1.computed, y1 = lg->y1.computed;
+            double x2 = lg->x2.computed, y2 = lg->y2.computed;
+            bool objBB = (gr->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX);
+            Geom::Point p1 = objBB ? Geom::Point(box->left() + x1 * box->width(), box->top() + y1 * box->height())
+                                   : Geom::Point(x1, y1) * gr->gradientTransform * item->i2doc_affine();
+            Geom::Point p2 = objBB ? Geom::Point(box->left() + x2 * box->width(), box->top() + y2 * box->height())
+                                   : Geom::Point(x2, y2) * gr->gradientTransform * item->i2doc_affine();
+            ss << "{\"type\":\"linear\",\"id\":\"" << json_escape(gr->getId() ? gr->getId() : "") << "\""
+               << ",\"x1\":" << p1.x() << ",\"y1\":" << p1.y()
+               << ",\"x2\":" << p2.x() << ",\"y2\":" << p2.y();
+        } else if (auto *rg = cast<SPRadialGradient>(gr)) {
+            double cx = rg->cx.computed, cy = rg->cy.computed, r = rg->r.computed;
+            bool objBB = (gr->getUnits() == SP_GRADIENT_UNITS_OBJECTBOUNDINGBOX);
+            Geom::Point pc = objBB ? Geom::Point(box->left() + cx * box->width(), box->top() + cy * box->height())
+                                   : Geom::Point(cx, cy) * gr->gradientTransform * item->i2doc_affine();
+            double rx = objBB ? r * std::max(box->width(), box->height()) : r;
+            ss << "{\"type\":\"radial\",\"id\":\"" << json_escape(gr->getId() ? gr->getId() : "") << "\""
+               << ",\"cx\":" << pc.x() << ",\"cy\":" << pc.y() << ",\"r\":" << rx;
+        } else {
+            return "null";
+        }
+
+        ss << ",\"stops\":[";
+        bool first = true;
+        SPGradient *stopHolder = vec ? vec : gr;
+        for (auto &ch : stopHolder->children) {
+            if (auto *st = cast<SPStop>(&ch)) {
+                if (!first) ss << ",";
+                first = false;
+                auto col = st->getColor();
+                std::string hex = col.toString(false);
+                ss << "{\"offset\":" << st->offset << ",\"color\":\"" << json_escape(hex) << "\"}";
+            }
+        }
+        ss << "]}";
+        return ss.str();
+    }
+
+    bool setLinearGradientStops(std::string const &id, std::string const &prop,
+                                double x1Doc, double y1Doc, double x2Doc, double y2Doc,
+                                std::string const &stopsJson, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item || !_doc || !_doc->getDefs()) return false;
+        _doc->ensureUpToDate();
+        auto box = item->documentGeometricBounds();
+        if (!box || box->width() < 1e-4 || box->height() < 1e-4) return false;
+
+        double nx1 = (x1Doc - box->left()) / box->width();
+        double ny1 = (y1Doc - box->top()) / box->height();
+        double nx2 = (x2Doc - box->left()) / box->width();
+        double ny2 = (y2Doc - box->top()) / box->height();
+
+        auto stops = parse_stops_json(stopsJson);
+        if (stops.empty()) stops = {{0.0, "#38bdf8"}, {1.0, "#ec4899"}};
+
+        auto *xml_doc = _doc->getReprDoc();
+        auto *lg = xml_doc->createElement("svg:linearGradient");
+        lg->setAttributeSvgDouble("x1", nx1);
+        lg->setAttributeSvgDouble("y1", ny1);
+        lg->setAttributeSvgDouble("x2", nx2);
+        lg->setAttributeSvgDouble("y2", ny2);
+        for (auto const &st : stops) {
+            auto *s = xml_doc->createElement("svg:stop");
+            s->setAttributeSvgDouble("offset", st.offset);
+            s->setAttribute("stop-color", st.color);
+            lg->appendChild(s);
+            Inkscape::GC::release(s);
+        }
+        _doc->getDefs()->getRepr()->appendChild(lg);
+        auto *lgObj = _doc->getObjectByRepr(lg);
+        std::string gid = (lgObj && lgObj->getId()) ? lgObj->getId() : "";
+        Inkscape::GC::release(lg);
+        if (gid.empty()) return false;
+
+        return _set_style_impl(id, prop, "url(#" + gid + ")", doUndo);
+    }
+
+    bool setRadialGradientStops(std::string const &id, std::string const &prop,
+                                double cxDoc, double cyDoc, double rDoc,
+                                std::string const &stopsJson, bool doUndo)
+    {
+        auto *item = _find_item(id);
+        if (!item || !_doc || !_doc->getDefs()) return false;
+        _doc->ensureUpToDate();
+        auto box = item->documentGeometricBounds();
+        if (!box || box->width() < 1e-4 || box->height() < 1e-4) return false;
+
+        double ncx = (cxDoc - box->left()) / box->width();
+        double ncy = (cyDoc - box->top()) / box->height();
+        double nr  = std::max(0.05, rDoc / std::max(box->width(), box->height()));
+
+        auto stops = parse_stops_json(stopsJson);
+        if (stops.empty()) stops = {{0.0, "#fef08a"}, {1.0, "#dc2626"}};
+
+        auto *xml_doc = _doc->getReprDoc();
+        auto *rg = xml_doc->createElement("svg:radialGradient");
+        rg->setAttributeSvgDouble("cx", ncx);
+        rg->setAttributeSvgDouble("cy", ncy);
+        rg->setAttributeSvgDouble("r", nr);
+        for (auto const &st : stops) {
+            auto *s = xml_doc->createElement("svg:stop");
+            s->setAttributeSvgDouble("offset", st.offset);
+            s->setAttribute("stop-color", st.color);
+            rg->appendChild(s);
+            Inkscape::GC::release(s);
+        }
+        _doc->getDefs()->getRepr()->appendChild(rg);
+        auto *rgObj = _doc->getObjectByRepr(rg);
+        std::string gid = (rgObj && rgObj->getId()) ? rgObj->getId() : "";
+        Inkscape::GC::release(rg);
+        if (gid.empty()) return false;
+
+        return _set_style_impl(id, prop, "url(#" + gid + ")", doUndo);
+    }
+
+    // Legacy 2-stop wrappers kept for compatibility
+    bool setLinearGradient(std::string const &id, std::string const &prop,
+                           std::string const &color1, std::string const &color2, double angleDeg)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        auto box = item->documentGeometricBounds();
+        if (!box) return false;
+        double rad = angleDeg * M_PI / 180.0;
+        double dx = std::cos(rad) * box->width() * 0.5;
+        double dy = std::sin(rad) * box->height() * 0.5;
+        auto m = box->midpoint();
+        std::string stops = "[{\"offset\":0,\"color\":\"" + color1 + "\"},{\"offset\":1,\"color\":\"" + color2 + "\"}]";
+        return setLinearGradientStops(id, prop, m.x() - dx, m.y() - dy, m.x() + dx, m.y() + dy, stops, true);
+    }
+
+    bool setRadialGradient(std::string const &id, std::string const &prop,
+                           std::string const &color1, std::string const &color2)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        auto box = item->documentGeometricBounds();
+        if (!box) return false;
+        auto m = box->midpoint();
+        double r = std::max(box->width(), box->height()) * 0.55;
+        std::string stops = "[{\"offset\":0,\"color\":\"" + color1 + "\"},{\"offset\":1,\"color\":\"" + color2 + "\"}]";
+        return setRadialGradientStops(id, prop, m.x(), m.y(), r, stops, true);
+    }
+
+    // Stroke Markers (Arrowheads / Dots / Diamonds)
+    bool setMarker(std::string const &id, std::string const &position, std::string const &markerType)
+    {
+        auto *item = _find_item(id);
+        if (!item || !_doc || !_doc->getDefs()) return false;
+        std::string prop = "marker-" + position; // start | mid | end
+        if (markerType.empty() || markerType == "none") {
+            return _set_style_impl(id, prop, "none", true);
+        }
+
+        std::string mid = "wasm-marker-" + markerType;
+        auto *defs = _doc->getDefs()->getRepr();
+        bool exists = false;
+        for (auto *ch = defs->firstChild(); ch; ch = ch->next()) {
+            char const *cid = ch->attribute("id");
+            if (cid && mid == cid) { exists = true; break; }
+        }
+        if (!exists) {
+            auto *xml_doc = _doc->getReprDoc();
+            auto *mk = xml_doc->createElement("svg:marker");
+            mk->setAttribute("id", mid);
+            mk->setAttribute("viewBox", "0 0 10 10");
+            mk->setAttribute("refX", "5");
+            mk->setAttribute("refY", "5");
+            mk->setAttribute("markerWidth", "6");
+            mk->setAttribute("markerHeight", "6");
+            mk->setAttribute("orient", "auto-start-reverse");
+
+            auto *shape = xml_doc->createElement("svg:path");
+            if (markerType == "arrow") {
+                shape->setAttribute("d", "M 0,1 L 10,5 L 0,9 L 2.5,5 Z");
+            } else if (markerType == "triangle") {
+                shape->setAttribute("d", "M 0,1 L 10,5 L 0,9 Z");
+            } else if (markerType == "dot") {
+                shape->setAttribute("d", "M 5,1 A 4,4 0 1,0 5,9 A 4,4 0 1,0 5,1 Z");
+            } else {
+                shape->setAttribute("d", "M 5,0.5 L 9.5,5 L 5,9.5 L 0.5,5 Z"); // diamond
+            }
+            shape->setAttribute("style", "fill:context-stroke;stroke:none");
+            mk->appendChild(shape);
+            defs->appendChild(mk);
+            Inkscape::GC::release(shape);
+            Inkscape::GC::release(mk);
+        }
+        return _set_style_impl(id, prop, "url(#" + mid + ")", true);
+    }
+
+    // CSS Blend Modes & SVG Filter Presets (rendered by Inkscape nr-filter-*)
+    bool setBlendMode(std::string const &id, std::string const &mode)
+    {
+        return _set_style_impl(id, "mix-blend-mode", mode.empty() ? "normal" : mode, true);
+    }
+
+    bool setBlur(std::string const &id, double stdDev)
+    {
+        return setFilterPreset(id, stdDev <= 0.05 ? "none" : "blur", stdDev);
+    }
+
+    bool setFilterPreset(std::string const &id, std::string const &preset, double amount)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj || !_doc || !_doc->getDefs()) return false;
+        if (preset.empty() || preset == "none") {
+            return _set_style_impl(id, "filter", "", true);
+        }
+
+        auto *xml_doc = _doc->getReprDoc();
+        auto *defs = _doc->getDefs()->getRepr();
+        auto *flt = xml_doc->createElement("svg:filter");
+        flt->setAttribute("x", "-35%");
+        flt->setAttribute("y", "-35%");
+        flt->setAttribute("width", "170%");
+        flt->setAttribute("height", "170%");
+
+        if (preset == "blur") {
+            auto *gb = xml_doc->createElement("svg:feGaussianBlur");
+            gb->setAttributeSvgDouble("stdDeviation", std::max(0.2, amount));
+            flt->appendChild(gb);
+            Inkscape::GC::release(gb);
+        } else if (preset == "drop-shadow") {
+            double rad = std::max(1.0, amount);
+            auto *gb = xml_doc->createElement("svg:feGaussianBlur");
+            gb->setAttribute("in", "SourceAlpha");
+            gb->setAttributeSvgDouble("stdDeviation", rad);
+            gb->setAttribute("result", "blur");
+            auto *off = xml_doc->createElement("svg:feOffset");
+            off->setAttribute("in", "blur");
+            off->setAttributeSvgDouble("dx", rad * 0.7);
+            off->setAttributeSvgDouble("dy", rad * 0.9);
+            off->setAttribute("result", "offsetBlur");
+            auto *flood = xml_doc->createElement("svg:feFlood");
+            flood->setAttribute("flood-color", "#000000");
+            flood->setAttribute("flood-opacity", "0.55");
+            flood->setAttribute("result", "shadowColor");
+            auto *comp = xml_doc->createElement("svg:feComposite");
+            comp->setAttribute("in", "shadowColor");
+            comp->setAttribute("in2", "offsetBlur");
+            comp->setAttribute("operator", "in");
+            comp->setAttribute("result", "shadow");
+            auto *mrg = xml_doc->createElement("svg:feMerge");
+            auto *mn1 = xml_doc->createElement("svg:feMergeNode");
+            mn1->setAttribute("in", "shadow");
+            auto *mn2 = xml_doc->createElement("svg:feMergeNode");
+            mn2->setAttribute("in", "SourceGraphic");
+            mrg->appendChild(mn1); mrg->appendChild(mn2);
+            flt->appendChild(gb); flt->appendChild(off); flt->appendChild(flood); flt->appendChild(comp); flt->appendChild(mrg);
+            Inkscape::GC::release(mn1); Inkscape::GC::release(mn2); Inkscape::GC::release(mrg);
+            Inkscape::GC::release(comp); Inkscape::GC::release(flood); Inkscape::GC::release(off); Inkscape::GC::release(gb);
+        } else if (preset == "glow") {
+            auto *gb = xml_doc->createElement("svg:feGaussianBlur");
+            gb->setAttributeSvgDouble("stdDeviation", std::max(1.0, amount));
+            gb->setAttribute("result", "blur");
+            auto *mrg = xml_doc->createElement("svg:feMerge");
+            auto *mn1 = xml_doc->createElement("svg:feMergeNode");
+            mn1->setAttribute("in", "blur");
+            auto *mn2 = xml_doc->createElement("svg:feMergeNode");
+            mn2->setAttribute("in", "SourceGraphic");
+            mrg->appendChild(mn1); mrg->appendChild(mn2);
+            flt->appendChild(gb); flt->appendChild(mrg);
+            Inkscape::GC::release(mn1); Inkscape::GC::release(mn2); Inkscape::GC::release(mrg); Inkscape::GC::release(gb);
+        } else if (preset == "grayscale" || preset == "sepia" || preset == "invert") {
+            auto *cm = xml_doc->createElement("svg:feColorMatrix");
+            cm->setAttribute("type", "matrix");
+            if (preset == "grayscale") {
+                cm->setAttribute("values", "0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0.33 0.33 0.33 0 0  0 0 0 1 0");
+            } else if (preset == "sepia") {
+                cm->setAttribute("values", "0.393 0.769 0.189 0 0  0.349 0.686 0.168 0 0  0.272 0.534 0.131 0 0  0 0 0 1 0");
+            } else {
+                cm->setAttribute("values", "-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0");
+            }
+            flt->appendChild(cm);
+            Inkscape::GC::release(cm);
+        }
+
+        defs->appendChild(flt);
+        auto *fltObj = _doc->getObjectByRepr(flt);
+        std::string fid = (fltObj && fltObj->getId()) ? fltObj->getId() : "";
+        Inkscape::GC::release(flt);
+        if (fid.empty()) return false;
+        return _set_style_impl(id, "filter", "url(#" + fid + ")", true);
+    }
+
+    // Multi-Page (SPPage / PageManager)
+    std::string listPages()
+    {
+        if (!_doc) return "[]";
+        _doc->ensureUpToDate();
+        auto &pm = _doc->getPageManager();
+        std::ostringstream ss;
+        ss << "[";
+        if (pm.hasPages()) {
+            bool first = true;
+            for (auto *pg : pm.getPages()) {
+                if (!pg) continue;
+                if (!first) ss << ",";
+                first = false;
+                auto r = pg->getDocumentRect();
+                std::string id = pg->getId() ? pg->getId() : "";
+                char const *lbl = pg->getRepr() ? pg->getRepr()->attribute("inkscape:label") : nullptr;
+                ss << "{\"id\":\"" << json_escape(id) << "\""
+                   << ",\"label\":\"" << json_escape(lbl ? lbl : id) << "\""
+                   << ",\"x\":" << r.left() << ",\"y\":" << r.top()
+                   << ",\"width\":" << r.width() << ",\"height\":" << r.height() << "}";
+            }
+        } else {
+            ss << "{\"id\":\"root-page\",\"label\":\"Page 1\",\"x\":0,\"y\":0,\"width\":"
+               << getWidth() << ",\"height\":" << getHeight() << "}";
+        }
+        ss << "]";
+        return ss.str();
+    }
+
+    std::string addPage(double x, double y, double w, double h, std::string const &label)
+    {
+        if (!_doc) return "";
+        auto &pm = _doc->getPageManager();
+        if (!pm.hasPages()) {
+            pm.enablePages();
+        }
+        auto *pg = pm.newDocumentPage(Geom::Rect(Geom::Point(x, y), Geom::Point(x + w, y + h)));
+        if (!pg) return "";
+        if (!label.empty() && pg->getRepr()) {
+            pg->getRepr()->setAttribute("inkscape:label", label);
+        }
+        std::string id = pg->getId() ? pg->getId() : "";
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Add page"), "");
+        _doc->ensureUpToDate();
+        return id;
+    }
+
+    bool updatePage(std::string const &id, double x, double y, double w, double h)
+    {
+        if (!_doc || w < 10 || h < 10) return false;
+        if (id == "root-page") return setDocumentSize(w, h);
+        auto *pg = cast<SPPage>(_find_obj(id));
+        if (!pg) return false;
+        pg->setDocumentRect(Geom::Rect(Geom::Point(x, y), Geom::Point(x + w, y + h)));
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Resize page"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool deletePage(std::string const &id)
+    {
+        if (!_doc || id == "root-page") return false;
+        auto *pg = cast<SPPage>(_find_obj(id));
+        if (!pg) return false;
+        _doc->getPageManager().deletePage(pg, false);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Delete page"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    // Guides (SPGuide on SPNamedView)
+    std::string listGuides()
+    {
+        if (!_doc) return "[]";
+        _doc->ensureUpToDate();
+        auto *nv = _doc->getNamedView();
+        if (!nv) return "[]";
+        std::ostringstream ss;
+        ss << "[";
+        bool first = true;
+        for (auto *g : nv->guides) {
+            if (!g) continue;
+            if (!first) ss << ",";
+            first = false;
+            auto pt = g->getPoint();
+            auto norm = g->getNormal();
+            bool horiz = std::abs(norm.y()) > std::abs(norm.x());
+            std::string id = g->getId() ? g->getId() : "";
+            ss << "{\"id\":\"" << json_escape(id) << "\""
+               << ",\"x\":" << pt.x() << ",\"y\":" << pt.y()
+               << ",\"horizontal\":" << (horiz ? "true" : "false") << "}";
+        }
+        ss << "]";
+        return ss.str();
+    }
+
+    std::string addGuide(double x, double y, bool horizontal)
+    {
+        if (!_doc) return "";
+        Geom::Point p1(x, y);
+        Geom::Point p2 = horizontal ? Geom::Point(x + 100.0, y) : Geom::Point(x, y + 100.0);
+        auto *g = SPGuide::createSPGuide(_doc.get(), p1, p2);
+        if (!g) return "";
+        std::string id = g->getId() ? g->getId() : "";
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Create guide"), "");
+        _doc->ensureUpToDate();
+        return id;
+    }
+
+    bool moveGuide(std::string const &id, double x, double y)
+    {
+        auto *g = cast<SPGuide>(_find_obj(id));
+        if (!g) return false;
+        g->moveto(Geom::Point(x, y), true);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Move guide"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool deleteGuide(std::string const &id)
+    {
+        auto *g = cast<SPGuide>(_find_obj(id));
+        if (!g) return false;
+        g->deleteObject(true, false);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Delete guide"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool clearGuides()
+    {
+        if (!_doc || !_doc->getNamedView()) return false;
+        auto guidesCopy = _doc->getNamedView()->guides;
+        for (auto *g : guidesCopy) {
+            if (g) g->deleteObject(false, false);
+        }
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Clear guides"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    // Fontconfig loaded font family list
+    std::string listFonts()
+    {
+        auto fams = FontFactory::get().GetUIFamilies();
+        std::ostringstream ss;
+        ss << "[";
+        bool first = true;
+        for (auto const &[name, _] : fams) {
+            if (name.empty()) continue;
+            if (!first) ss << ",";
+            first = false;
+            ss << "\"" << json_escape(name) << "\"";
+        }
+        ss << "]";
+        return ss.str();
+    }
+
+    // Text helpers (multi-line + Text on Path)
+    std::string getTextContent(std::string const &id)
+    {
+        auto *obj = _find_obj(id);
+        if (!obj) return "";
+        return collect_text_recursive(obj);
+    }
+
+    bool setTextContent(std::string const &id, std::string const &content)
+    {
+        auto *txt = cast<SPText>(_find_obj(id));
+        if (!txt || !txt->getRepr()) return false;
+        auto *repr = txt->getRepr();
+        double x = repr->getAttributeDouble("x", 0.0);
+        write_multiline_text_children(_doc->getReprDoc(), repr, content, x);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Edit text"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool putTextOnPath(std::string const &textId, std::string const &pathId)
+    {
+        auto *txt = cast<SPText>(_find_obj(textId));
+        auto *pathItem = _find_item(pathId);
+        if (!txt || !pathItem || !txt->getRepr()) return false;
+        std::string targetPathId = pathId;
+        if (!is<SPPath>(pathItem)) {
+            targetPathId = objectToPath(pathId);
+            if (targetPathId.empty()) return false;
+        }
+        std::string content = collect_text_recursive(txt);
+        auto *repr = txt->getRepr();
+        repr->removeAttribute("x");
+        repr->removeAttribute("y");
+        while (auto *ch = repr->firstChild()) repr->removeChild(ch);
+
+        auto *tp = _doc->getReprDoc()->createElement("svg:textPath");
+        tp->setAttribute("href", "#" + targetPathId);
+        tp->setAttribute("xlink:href", "#" + targetPathId);
+        auto *tn = _doc->getReprDoc()->createTextNode(content.c_str());
+        tp->appendChild(tn);
+        repr->appendChild(tp);
+        Inkscape::GC::release(tn);
+        Inkscape::GC::release(tp);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Put text on path"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool removeTextFromPath(std::string const &textId)
+    {
+        auto *txt = cast<SPText>(_find_obj(textId));
+        if (!txt || !txt->getRepr()) return false;
+        std::string content = collect_text_recursive(txt);
+        auto *repr = txt->getRepr();
+        repr->setAttributeSvgDouble("x", 100.0);
+        repr->setAttributeSvgDouble("y", 100.0);
+        write_multiline_text_children(_doc->getReprDoc(), repr, content, 100.0);
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Remove from path"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
     // Transforms
-    bool translateObject(std::string const &id, double dx, double dy)
-    {
-        return _translate_impl(id, dx, dy, true);
-    }
-
-    bool translateObjectLive(std::string const &id, double dx, double dy)
-    {
-        return _translate_impl(id, dx, dy, false);
-    }
-
-    bool rotateObject(std::string const &id, double degrees)
-    {
-        return _rotate_impl(id, degrees, true);
-    }
-
-    bool rotateObjectLive(std::string const &id, double degrees)
-    {
-        return _rotate_impl(id, degrees, false);
-    }
+    bool translateObject(std::string const &id, double dx, double dy) { return _translate_impl(id, dx, dy, true); }
+    bool translateObjectLive(std::string const &id, double dx, double dy) { return _translate_impl(id, dx, dy, false); }
+    bool rotateObject(std::string const &id, double degrees) { return _rotate_impl(id, degrees, true); }
+    bool rotateObjectLive(std::string const &id, double degrees) { return _rotate_impl(id, degrees, false); }
 
     bool scaleObject(std::string const &id, double sx, double sy)
     {
@@ -600,14 +1429,11 @@ public:
         if (!item || std::abs(sx) < 1e-4 || std::abs(sy) < 1e-4) return false;
         _doc->ensureUpToDate();
         Geom::Affine p2doc = item->i2doc_affine();
-        // p2doc = item->transform * parent_i2doc; scale in doc space around anchor
         Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
         Geom::Affine doc_scale = Geom::Translate(-anchorDocX, -anchorDocY)
                                * Geom::Scale(sx, sy)
                                * Geom::Translate(anchorDocX, anchorDocY);
-        Geom::Affine new_i2doc = p2doc * doc_scale;
-        Geom::Affine new_transform = new_i2doc * parent_i2doc.inverse();
-        item->doWriteTransform(new_transform);
+        item->doWriteTransform(p2doc * doc_scale * parent_i2doc.inverse());
         if (doUndo) {
             Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Scale object"), "");
         }
@@ -631,8 +1457,7 @@ public:
         Geom::Affine doc_xf = Geom::Translate(-box->left(), -box->top())
                             * Geom::Scale(sx, sy)
                             * Geom::Translate(x, y);
-        Geom::Affine new_i2doc = p2doc * doc_xf;
-        item->doWriteTransform(new_i2doc * parent_i2doc.inverse());
+        item->doWriteTransform(p2doc * doc_xf * parent_i2doc.inverse());
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Set geometry"), "");
         _doc->ensureUpToDate();
         return true;
@@ -695,8 +1520,7 @@ public:
         auto *parent = items.back()->getRepr()->parent();
         if (!parent) return "";
 
-        auto *xml_doc = _doc->getReprDoc();
-        auto *g_repr = xml_doc->createElement("svg:g");
+        auto *g_repr = _doc->getReprDoc()->createElement("svg:g");
         parent->addChild(g_repr, items.back()->getRepr());
         for (auto *it : items) {
             auto *r = it->getRepr();
@@ -761,13 +1585,12 @@ public:
     {
         auto *obj = _find_obj(id);
         if (!obj || !obj->getRepr() || !obj->getRepr()->parent()) return "";
-        auto *xml_doc = _doc->getReprDoc();
-        auto *dup = obj->getRepr()->duplicate(xml_doc);
+        auto *dup = obj->getRepr()->duplicate(_doc->getReprDoc());
         dup->removeAttribute("id");
         obj->getRepr()->parent()->addChild(dup, obj->getRepr());
         auto *new_obj = _doc->getObjectByRepr(dup);
         if (auto *item = cast<SPItem>(new_obj)) {
-            item->doWriteTransform(item->transform * Geom::Translate(18, 18));
+            _translate_item_doc(item, 18, 18);
         }
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Duplicate object"), "");
         _doc->ensureUpToDate();
@@ -782,135 +1605,6 @@ public:
         if (!obj) return false;
         obj->deleteObject(true, false);
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Delete object"), "");
-        _doc->ensureUpToDate();
-        return true;
-    }
-
-    // Gradients & Filters in <defs>
-    bool setLinearGradient(std::string const &id, std::string const &prop,
-                           std::string const &color1, std::string const &color2, double angleDeg)
-    {
-        auto *obj = _find_obj(id);
-        if (!obj || !_doc || !_doc->getDefs()) return false;
-        auto *xml_doc = _doc->getReprDoc();
-        auto *defs = _doc->getDefs()->getRepr();
-
-        double rad = angleDeg * M_PI / 180.0;
-        double dx = std::cos(rad) * 0.5;
-        double dy = std::sin(rad) * 0.5;
-
-        auto *lg = xml_doc->createElement("svg:linearGradient");
-        lg->setAttributeSvgDouble("x1", 0.5 - dx);
-        lg->setAttributeSvgDouble("y1", 0.5 - dy);
-        lg->setAttributeSvgDouble("x2", 0.5 + dx);
-        lg->setAttributeSvgDouble("y2", 0.5 + dy);
-
-        auto *s1 = xml_doc->createElement("svg:stop");
-        s1->setAttribute("offset", "0%");
-        s1->setAttribute("stop-color", color1);
-        lg->appendChild(s1);
-        Inkscape::GC::release(s1);
-
-        auto *s2 = xml_doc->createElement("svg:stop");
-        s2->setAttribute("offset", "100%");
-        s2->setAttribute("stop-color", color2);
-        lg->appendChild(s2);
-        Inkscape::GC::release(s2);
-
-        defs->appendChild(lg);
-        auto *lg_obj = _doc->getObjectByRepr(lg);
-        std::string gid = (lg_obj && lg_obj->getId()) ? lg_obj->getId() : "";
-        Inkscape::GC::release(lg);
-        if (gid.empty()) return false;
-
-        return _set_style_impl(id, prop, "url(#" + gid + ")", true);
-    }
-
-    bool setRadialGradient(std::string const &id, std::string const &prop,
-                           std::string const &color1, std::string const &color2)
-    {
-        auto *obj = _find_obj(id);
-        if (!obj || !_doc || !_doc->getDefs()) return false;
-        auto *xml_doc = _doc->getReprDoc();
-        auto *defs = _doc->getDefs()->getRepr();
-
-        auto *rg = xml_doc->createElement("svg:radialGradient");
-        rg->setAttribute("cx", "40%");
-        rg->setAttribute("cy", "38%");
-        rg->setAttribute("r", "62%");
-
-        auto *s1 = xml_doc->createElement("svg:stop");
-        s1->setAttribute("offset", "0%");
-        s1->setAttribute("stop-color", color1);
-        rg->appendChild(s1);
-        Inkscape::GC::release(s1);
-
-        auto *s2 = xml_doc->createElement("svg:stop");
-        s2->setAttribute("offset", "100%");
-        s2->setAttribute("stop-color", color2);
-        rg->appendChild(s2);
-        Inkscape::GC::release(s2);
-
-        defs->appendChild(rg);
-        auto *rg_obj = _doc->getObjectByRepr(rg);
-        std::string gid = (rg_obj && rg_obj->getId()) ? rg_obj->getId() : "";
-        Inkscape::GC::release(rg);
-        if (gid.empty()) return false;
-
-        return _set_style_impl(id, prop, "url(#" + gid + ")", true);
-    }
-
-    bool setBlur(std::string const &id, double stdDev)
-    {
-        auto *obj = _find_obj(id);
-        if (!obj || !_doc || !_doc->getDefs()) return false;
-        if (stdDev <= 0.05) {
-            return _set_style_impl(id, "filter", "", true);
-        }
-        auto *xml_doc = _doc->getReprDoc();
-        auto *defs = _doc->getDefs()->getRepr();
-
-        auto *flt = xml_doc->createElement("svg:filter");
-        flt->setAttribute("x", "-30%");
-        flt->setAttribute("y", "-30%");
-        flt->setAttribute("width", "160%");
-        flt->setAttribute("height", "160%");
-
-        auto *gb = xml_doc->createElement("svg:feGaussianBlur");
-        gb->setAttributeSvgDouble("stdDeviation", stdDev);
-        flt->appendChild(gb);
-        Inkscape::GC::release(gb);
-
-        defs->appendChild(flt);
-        auto *flt_obj = _doc->getObjectByRepr(flt);
-        std::string fid = (flt_obj && flt_obj->getId()) ? flt_obj->getId() : "";
-        Inkscape::GC::release(flt);
-        if (fid.empty()) return false;
-
-        return _set_style_impl(id, "filter", "url(#" + fid + ")", true);
-    }
-
-    // Text helpers
-    std::string getTextContent(std::string const &id)
-    {
-        auto *obj = _find_obj(id);
-        if (!obj) return "";
-        return collect_text_recursive(obj);
-    }
-
-    bool setTextContent(std::string const &id, std::string const &content)
-    {
-        auto *txt = cast<SPText>(_find_obj(id));
-        if (!txt || !txt->getRepr()) return false;
-        auto *repr = txt->getRepr();
-        // Remove existing children
-        while (auto *ch = repr->firstChild()) {
-            repr->removeChild(ch);
-        }
-        auto *t = _doc->getReprDoc()->createTextNode(content.c_str());
-        repr->appendChild(t);
-        Inkscape::GC::release(t);
-        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Edit text"), "");
         _doc->ensureUpToDate();
         return true;
     }
@@ -960,18 +1654,32 @@ public:
     std::string addStar(double cx, double cy, double rOuter, double rInner, int points,
                         std::string const &fill, std::string const &stroke)
     {
-        auto *parent = _target_layer_repr();
-        if (!parent || points < 3) return "";
+        if (points < 3) return "";
         std::ostringstream d;
         for (int i = 0; i < points * 2; ++i) {
             double r = (i % 2 == 0) ? rOuter : rInner;
             double a = (i * M_PI / points) - M_PI / 2.0;
-            double px = cx + r * std::cos(a);
-            double py = cy + r * std::sin(a);
-            d << (i == 0 ? "M " : " L ") << px << "," << py;
+            d << (i == 0 ? "M " : " L ") << (cx + r * std::cos(a)) << "," << (cy + r * std::sin(a));
         }
         d << " Z";
         return addPath(d.str(), fill, stroke, 2.0);
+    }
+
+    std::string addSpiral(double cx, double cy, double radius, double turns, double divergence,
+                          std::string const &stroke, double strokeWidth)
+    {
+        int steps = std::max(24, static_cast<int>(turns * 40));
+        double maxAngle = turns * 2.0 * M_PI;
+        std::ostringstream d;
+        for (int i = 0; i <= steps; ++i) {
+            double t = static_cast<double>(i) / steps;
+            double ang = t * maxAngle;
+            double r = radius * std::pow(t, std::max(0.2, divergence));
+            double px = cx + r * std::cos(ang);
+            double py = cy + r * std::sin(ang);
+            d << (i == 0 ? "M " : " L ") << px << "," << py;
+        }
+        return addPath(d.str(), "none", stroke, strokeWidth);
     }
 
     std::string addPath(std::string const &d, std::string const &fill,
@@ -1007,12 +1715,10 @@ public:
         style << "font-size:" << fontSize << "px;font-family:'" << fontFamily
               << "',sans-serif;fill:" << fill << ";stroke:none";
         repr->setAttribute("style", style.str());
-        auto *txt = xml_doc->createTextNode(content.c_str());
-        repr->appendChild(txt);
+        write_multiline_text_children(xml_doc, repr, content, x);
         parent->appendChild(repr);
         auto *obj = _doc->getObjectByRepr(repr);
         std::string id = (obj && obj->getId()) ? obj->getId() : "";
-        Inkscape::GC::release(txt);
         Inkscape::GC::release(repr);
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Create text"), "");
         _doc->ensureUpToDate();
@@ -1020,7 +1726,6 @@ public:
     }
 
     // 2Geom Node Editing API
-    // Returns JSON: [{"closed":bool,"nodes":[{"x":..,"y":..,"inX":..,"inY":..,"outX":..,"outY":..},...]}]
     std::string getPathNodes(std::string const &id)
     {
         auto *item = _find_item(id);
@@ -1041,16 +1746,11 @@ public:
             if (segs.empty()) continue;
 
             bool closed = sub.closed();
-            // If closed, last segment closes back to first node
-            struct NodePt {
-                Geom::Point p, inH, outH;
-            };
+            struct NodePt { Geom::Point p, inH, outH; };
             std::vector<NodePt> nodes;
             if (closed) {
                 size_t n = segs.size();
-                // Check if final point matches initial point; if not, keep explicit closing segment
-                bool wrap = Geom::are_near(segs.back().p3, segs.front().p0, 1e-3);
-                if (wrap) {
+                if (Geom::are_near(segs.back().p3, segs.front().p0, 1e-3)) {
                     nodes.resize(n);
                     for (size_t i = 0; i < n; ++i) {
                         nodes[i].p = segs[i].p0;
@@ -1070,9 +1770,7 @@ public:
                     nodes[i].outH = segs[i].c1;
                     nodes[i + 1].p = segs[i].p3;
                     nodes[i + 1].inH = segs[i].c2;
-                    if (i + 1 == segs.size()) {
-                        nodes[i + 1].outH = segs[i].p3;
-                    }
+                    if (i + 1 == segs.size()) nodes[i + 1].outH = segs[i].p3;
                 }
             }
 
@@ -1094,7 +1792,6 @@ public:
         return ss.str();
     }
 
-    // Write edited path (in document coords) back to item (converting shape to svg:path if needed).
     std::string setPathD(std::string const &id, std::string const &docD, bool doUndo)
     {
         auto *item = _find_item(id);
@@ -1111,7 +1808,13 @@ public:
         Geom::PathVector pv = sp_svg_read_pathv(docD.c_str());
         if (pv.empty()) return target_id;
         Geom::PathVector local_pv = pv * item->i2doc_affine().inverse();
-        item->getRepr()->setAttribute("d", sp_svg_write_path(local_pv));
+        std::string local_d = sp_svg_write_path(local_pv);
+        if (item->getRepr()->attribute("inkscape:path-effect")) {
+            item->getRepr()->setAttribute("inkscape:original-d", local_d);
+            InkscapeWasm::lpe_recompute(_doc.get(), item);
+        } else {
+            item->getRepr()->setAttribute("d", local_d);
+        }
         if (doUndo) {
             Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Edit path"), "");
         }
@@ -1119,7 +1822,7 @@ public:
         return target_id;
     }
 
-    // Real Inkscape Livarot/2Geom path boolean operations on two SVG objects!
+    // Livarot Path Operations (Booleans, Stroke-to-Path, Inset/Outset, Combine, Break Apart, Reverse, Simplify)
     std::string booleanOp(std::string const &idA, std::string const &idB, std::string const &opName)
     {
         auto *itemA = _find_item(idA);
@@ -1142,8 +1845,7 @@ public:
         Geom::PathVector result = sp_pathvector_boolop(pvB, pvA, bop, fill_oddEven, fill_oddEven);
 
         auto *parent = itemA->getRepr()->parent();
-        auto *xml_doc = _doc->getReprDoc();
-        auto *new_repr = xml_doc->createElement("svg:path");
+        auto *new_repr = _doc->getReprDoc()->createElement("svg:path");
         new_repr->setAttribute("d", sp_svg_write_path(result));
         if (char const *st = itemA->getRepr()->attribute("style")) {
             new_repr->setAttribute("style", st);
@@ -1160,6 +1862,68 @@ public:
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Path boolean"), "");
         _doc->ensureUpToDate();
         return new_id;
+    }
+
+    // Erase a stroke path out of all overlapping shapes (for Eraser tool)
+    int eraseWithPath(std::string const &eraserD)
+    {
+        if (!_doc || !_doc->getRoot() || eraserD.empty()) return 0;
+        _doc->ensureUpToDate();
+        Geom::PathVector eraserPv = sp_svg_read_pathv(eraserD.c_str());
+        if (eraserPv.empty()) return 0;
+        auto eraserBox = eraserPv.boundsFast();
+        if (!eraserBox) return 0;
+
+        std::vector<SPItem *> targets;
+        _collect_shapes_in_rect(_doc->getRoot(), *eraserBox, targets);
+
+        int modified = 0;
+        for (auto *item : targets) {
+            Geom::PathVector pv = item_to_doc_pathvector(item);
+            if (pv.empty()) continue;
+            Geom::PathVector cut = sp_pathvector_boolop(eraserPv, pv, bool_op_diff, fill_oddEven, fill_oddEven);
+            if (cut.empty()) {
+                item->deleteObject(false, false);
+            } else {
+                std::string pid = is<SPPath>(item) ? (item->getId() ? item->getId() : "") : objectToPath(item->getId());
+                if (auto *pItem = _find_item(pid)) {
+                    Geom::PathVector local = cut * pItem->i2doc_affine().inverse();
+                    pItem->getRepr()->setAttribute("d", sp_svg_write_path(local));
+                }
+            }
+            modified++;
+        }
+        if (modified > 0) {
+            Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Erase"), "");
+            _doc->ensureUpToDate();
+        }
+        return modified;
+    }
+
+    std::string strokeToPath(std::string const &id)
+    {
+        auto *item = _find_item(id);
+        if (!item) return "";
+        _doc->ensureUpToDate();
+        auto *node = item_to_paths(item, false, nullptr);
+        if (!node) return "";
+        auto *obj = _doc->getObjectByRepr(node);
+        std::string newId = (obj && obj->getId()) ? obj->getId() : "";
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Stroke to path"), "");
+        _doc->ensureUpToDate();
+        return newId;
+    }
+
+    std::string pathOffset(std::string const &id, double deltaPx)
+    {
+        auto *item = _find_item(id);
+        if (!item) return "";
+        _doc->ensureUpToDate();
+        Geom::PathVector pv = item_to_doc_pathvector(item);
+        if (pv.empty()) return "";
+        Geom::PathVector off = InkscapeWasm::livarot_offset_pathvector(pv, deltaPx);
+        if (off.empty()) return "";
+        return setPathD(id, sp_svg_write_path(off), true);
     }
 
     std::string combinePaths(std::string const &idsCsv)
@@ -1242,16 +2006,7 @@ public:
         Geom::PathVector pv = item_to_doc_pathvector(item);
         if (pv.empty()) return false;
         pv.reverse();
-        if (!is<SPPath>(item)) {
-            std::string pid = objectToPath(id);
-            item = _find_item(pid);
-            if (!item) return false;
-        }
-        Geom::PathVector local_pv = pv * item->i2doc_affine().inverse();
-        item->getRepr()->setAttribute("d", sp_svg_write_path(local_pv));
-        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Reverse path"), "");
-        _doc->ensureUpToDate();
-        return true;
+        return !setPathD(id, sp_svg_write_path(pv), true).empty();
     }
 
     bool simplifyPath(std::string const &id, float threshold)
@@ -1291,6 +2046,42 @@ public:
         Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Object to path"), "");
         _doc->ensureUpToDate();
         return new_id;
+    }
+
+    // Live Path Effects (LPE)
+    std::string applyLpe(std::string const &id, std::string const &effectType, std::string const &paramsJson)
+    {
+        return InkscapeWasm::lpe_apply(_doc.get(), _find_item(id), effectType, paramsJson);
+    }
+
+    std::string listLpes(std::string const &id)
+    {
+        return InkscapeWasm::lpe_list(_doc.get(), _find_item(id));
+    }
+
+    bool updateLpe(std::string const &id, std::string const &lpeId, std::string const &paramsJson)
+    {
+        return InkscapeWasm::lpe_update(_doc.get(), _find_item(id), lpeId, paramsJson);
+    }
+
+    bool removeLpe(std::string const &id, std::string const &lpeId)
+    {
+        return InkscapeWasm::lpe_remove(_doc.get(), _find_item(id), lpeId);
+    }
+
+    bool flattenLpe(std::string const &id)
+    {
+        return InkscapeWasm::lpe_flatten(_doc.get(), _find_item(id));
+    }
+
+    // Smart Snapping
+    std::string snapPoint(double docX, double docY, std::string const &excludeCsv, double thresholdDoc,
+                          bool snapNodes, bool snapBBox, bool snapPage, bool snapGuides, bool snapGrid, double gridStep)
+    {
+        auto vec = split_csv(excludeCsv);
+        std::unordered_set<std::string> ex(vec.begin(), vec.end());
+        return InkscapeWasm::compute_smart_snap(_doc.get(), _dkey, docX, docY, ex, thresholdDoc,
+                                                snapNodes, snapBBox, snapPage, snapGuides, snapGrid, gridStep);
     }
 
     // Align & Distribute
@@ -1429,19 +2220,35 @@ public:
             return emscripten::val(emscripten::typed_memory_view(_pdf_buf.size(), _pdf_buf.data()));
         }
         _doc->ensureUpToDate();
-        // PDF points = 72 dpi, SVG px = 96 dpi
         double scale = 72.0 / 96.0;
-        double pw = std::max(1.0, _doc->getWidth().value("px") * scale);
-        double ph = std::max(1.0, _doc->getHeight().value("px") * scale);
 
-        cairo_surface_t *surface = cairo_pdf_surface_create_for_stream(vec_write_cb, &_pdf_buf, pw, ph);
-        _drawing->root()->setTransform(Geom::Scale(scale, scale));
-        Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, static_cast<int>(std::ceil(pw)), static_cast<int>(std::ceil(ph)));
-        _drawing->update(area);
+        auto &pm = _doc->getPageManager();
+        std::vector<Geom::Rect> pages;
+        if (pm.hasPages()) {
+            for (auto *pg : pm.getPages()) {
+                if (pg) pages.push_back(pg->getDocumentRect());
+            }
+        }
+        if (pages.empty()) {
+            pages.emplace_back(0.0, 0.0, _doc->getWidth().value("px"), _doc->getHeight().value("px"));
+        }
 
-        Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
-        _drawing->render(dc, area, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
-        cairo_surface_show_page(surface);
+        double pw0 = std::max(1.0, pages[0].width() * scale);
+        double ph0 = std::max(1.0, pages[0].height() * scale);
+        cairo_surface_t *surface = cairo_pdf_surface_create_for_stream(vec_write_cb, &_pdf_buf, pw0, ph0);
+
+        for (size_t i = 0; i < pages.size(); ++i) {
+            double pw = std::max(1.0, pages[i].width() * scale);
+            double ph = std::max(1.0, pages[i].height() * scale);
+            if (i > 0) cairo_pdf_surface_set_size(surface, pw, ph);
+            Geom::Affine aff = Geom::Translate(-pages[i].left(), -pages[i].top()) * Geom::Scale(scale, scale);
+            _drawing->root()->setTransform(aff);
+            Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, static_cast<int>(std::ceil(pw)), static_cast<int>(std::ceil(ph)));
+            _drawing->update(area);
+            Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
+            _drawing->render(dc, area, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
+            cairo_surface_show_page(surface);
+        }
         cairo_surface_finish(surface);
         cairo_surface_destroy(surface);
 
@@ -1487,8 +2294,7 @@ private:
     {
         Geom::Affine p2doc = item->i2doc_affine();
         Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
-        Geom::Affine new_i2doc = p2doc * Geom::Translate(dx, dy);
-        item->doWriteTransform(new_i2doc * parent_i2doc.inverse());
+        item->doWriteTransform(p2doc * Geom::Translate(dx, dy) * parent_i2doc.inverse());
     }
 
     bool _translate_impl(std::string const &id, double dx, double dy, bool doUndo)
@@ -1515,8 +2321,7 @@ private:
         Geom::Affine doc_rot = Geom::Translate(-center)
                              * Geom::Rotate(degrees * M_PI / 180.0)
                              * Geom::Translate(center);
-        Geom::Affine new_i2doc = p2doc * doc_rot;
-        item->doWriteTransform(new_i2doc * parent_i2doc.inverse());
+        item->doWriteTransform(p2doc * doc_rot * parent_i2doc.inverse());
         if (doUndo) {
             Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Rotate object"), "");
         }
@@ -1530,6 +2335,7 @@ private:
         _doc->ensureUpToDate();
         _dkey = SPItem::display_key_new(1);
         _drawing = std::make_unique<Inkscape::Drawing>();
+        _drawing->setCacheBudget(16 * 1024 * 1024);
         _drawing->setRenderMode(_render_mode);
         _drawing->setColorMode(_color_mode);
         auto *root = _doc->getRoot()->invoke_show(*_drawing, _dkey, SP_ITEM_SHOW_DISPLAY);
@@ -1563,24 +2369,18 @@ private:
     {
         if (!parent) return nullptr;
         std::vector<SPObject *> kids;
-        for (auto &child : parent->children) {
-            kids.push_back(&child);
-        }
+        for (auto &child : parent->children) kids.push_back(&child);
         for (auto it = kids.rbegin(); it != kids.rend(); ++it) {
             auto *item = cast<SPItem>(*it);
             if (!item || item->isHidden() || item->isLocked()) continue;
             if (auto *grp = cast<SPGroup>(item)) {
                 if (grp->effectiveLayerMode(_dkey) == SPGroup::LAYER) {
-                    if (auto *found = _pick_topmost(grp, pt)) {
-                        return found;
-                    }
+                    if (auto *found = _pick_topmost(grp, pt)) return found;
                     continue;
                 }
             }
             if (auto *ai = item->get_arenaitem(_dkey)) {
-                if (ai->pick(pt, 3.0, {}, 0)) {
-                    return item;
-                }
+                if (ai->pick(pt, 3.0, {}, 0)) return item;
             }
         }
         return nullptr;
@@ -1600,8 +2400,26 @@ private:
             }
             auto b = item->documentVisualBounds();
             if (!b) b = item->documentGeometricBounds();
-            if (b && query.intersects(*b) && item->getId()) {
-                hits.emplace_back(item->getId());
+            if (b && query.intersects(*b) && item->getId()) hits.emplace_back(item->getId());
+        }
+    }
+
+    void _collect_shapes_in_rect(SPObject *parent, Geom::Rect const &query, std::vector<SPItem *> &out)
+    {
+        if (!parent) return;
+        for (auto &child : parent->children) {
+            auto *item = cast<SPItem>(&child);
+            if (!item || item->isHidden() || item->isLocked()) continue;
+            if (auto *grp = cast<SPGroup>(item)) {
+                if (grp->effectiveLayerMode(_dkey) == SPGroup::LAYER) {
+                    _collect_shapes_in_rect(grp, query, out);
+                    continue;
+                }
+            }
+            if (is<SPShape>(item)) {
+                auto b = item->documentVisualBounds();
+                if (!b) b = item->documentGeometricBounds();
+                if (b && query.intersects(*b)) out.push_back(item);
             }
         }
     }
@@ -1616,9 +2434,7 @@ private:
         }
         for (auto &child : _doc->getRoot()->children) {
             if (auto *g = cast<SPGroup>(&child)) {
-                if (g->effectiveLayerMode(_dkey) == SPGroup::LAYER) {
-                    return g->getRepr();
-                }
+                if (g->effectiveLayerMode(_dkey) == SPGroup::LAYER) return g->getRepr();
             }
         }
         return _doc->getRoot()->getRepr();
@@ -1641,6 +2457,10 @@ private:
             bool is_layer = is_group && (grp->effectiveLayerMode(_dkey) == SPGroup::LAYER);
             bool is_shape = is<SPShape>(item);
             bool is_text = is<SPText>(item);
+            bool is_clone = is<SPUse>(item);
+            bool has_clip = item->getRepr() && item->getRepr()->attribute("clip-path") != nullptr;
+            bool has_mask = item->getRepr() && item->getRepr()->attribute("mask") != nullptr;
+            bool has_lpe = item->getRepr() && item->getRepr()->attribute("inkscape:path-effect") != nullptr;
             bool visible = !item->isHidden();
             bool locked = item->isLocked();
 
@@ -1664,6 +2484,10 @@ private:
                << ",\"isLayer\":" << (is_layer ? "true" : "false")
                << ",\"isShape\":" << (is_shape ? "true" : "false")
                << ",\"isText\":" << (is_text ? "true" : "false")
+               << ",\"isClone\":" << (is_clone ? "true" : "false")
+               << ",\"hasClip\":" << (has_clip ? "true" : "false")
+               << ",\"hasMask\":" << (has_mask ? "true" : "false")
+               << ",\"hasLpe\":" << (has_lpe ? "true" : "false")
                << ",\"visible\":" << (visible ? "true" : "false")
                << ",\"locked\":" << (locked ? "true" : "false")
                << ",\"fill\":\"" << json_escape(fill_str) << "\""
@@ -1684,6 +2508,9 @@ private:
     std::string _active_layer_id;
     Inkscape::RenderMode _render_mode = Inkscape::RenderMode::NORMAL;
     Inkscape::ColorMode _color_mode = Inkscape::ColorMode::NORMAL;
+    cairo_surface_t *_vp_surface = nullptr;
+    int _vp_w = 0;
+    int _vp_h = 0;
     std::vector<uint8_t> _rgba_buf;
     std::vector<uint8_t> _png_buf;
     std::vector<uint8_t> _pdf_buf;
@@ -1708,6 +2535,10 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("getObjectBBox", &InkscapeSession::getObjectBBox)
         .function("setStyleProperty", &InkscapeSession::setStyleProperty)
         .function("setStylePropertyLive", &InkscapeSession::setStylePropertyLive)
+        .function("getObjectStyle", &InkscapeSession::getObjectStyle)
+        .function("applyStyleString", &InkscapeSession::applyStyleString)
+        .function("getObjectXml", &InkscapeSession::getObjectXml)
+        .function("pasteXml", &InkscapeSession::pasteXml)
         .function("setAttribute", &InkscapeSession::setAttribute)
         .function("commitUndo", &InkscapeSession::commitUndo)
         .function("setObjectVisible", &InkscapeSession::setObjectVisible)
@@ -1716,6 +2547,37 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("addLayer", &InkscapeSession::addLayer)
         .function("setActiveLayer", &InkscapeSession::setActiveLayer)
         .function("getActiveLayer", &InkscapeSession::getActiveLayer)
+        .function("setClip", &InkscapeSession::setClip)
+        .function("releaseClip", &InkscapeSession::releaseClip)
+        .function("setMask", &InkscapeSession::setMask)
+        .function("releaseMask", &InkscapeSession::releaseMask)
+        .function("createClone", &InkscapeSession::createClone)
+        .function("unlinkClone", &InkscapeSession::unlinkClone)
+        .function("addImage", &InkscapeSession::addImage)
+        .function("traceBitmap", &InkscapeSession::traceBitmap)
+        .function("getObjectGradient", &InkscapeSession::getObjectGradient)
+        .function("setLinearGradientStops", &InkscapeSession::setLinearGradientStops)
+        .function("setRadialGradientStops", &InkscapeSession::setRadialGradientStops)
+        .function("setLinearGradient", &InkscapeSession::setLinearGradient)
+        .function("setRadialGradient", &InkscapeSession::setRadialGradient)
+        .function("setMarker", &InkscapeSession::setMarker)
+        .function("setBlendMode", &InkscapeSession::setBlendMode)
+        .function("setBlur", &InkscapeSession::setBlur)
+        .function("setFilterPreset", &InkscapeSession::setFilterPreset)
+        .function("listPages", &InkscapeSession::listPages)
+        .function("addPage", &InkscapeSession::addPage)
+        .function("updatePage", &InkscapeSession::updatePage)
+        .function("deletePage", &InkscapeSession::deletePage)
+        .function("listGuides", &InkscapeSession::listGuides)
+        .function("addGuide", &InkscapeSession::addGuide)
+        .function("moveGuide", &InkscapeSession::moveGuide)
+        .function("deleteGuide", &InkscapeSession::deleteGuide)
+        .function("clearGuides", &InkscapeSession::clearGuides)
+        .function("listFonts", &InkscapeSession::listFonts)
+        .function("getTextContent", &InkscapeSession::getTextContent)
+        .function("setTextContent", &InkscapeSession::setTextContent)
+        .function("putTextOnPath", &InkscapeSession::putTextOnPath)
+        .function("removeTextFromPath", &InkscapeSession::removeTextFromPath)
         .function("translateObject", &InkscapeSession::translateObject)
         .function("translateObjectLive", &InkscapeSession::translateObjectLive)
         .function("rotateObject", &InkscapeSession::rotateObject)
@@ -1732,24 +2594,29 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("ungroupObject", &InkscapeSession::ungroupObject)
         .function("duplicateObject", &InkscapeSession::duplicateObject)
         .function("deleteObject", &InkscapeSession::deleteObject)
-        .function("setLinearGradient", &InkscapeSession::setLinearGradient)
-        .function("setRadialGradient", &InkscapeSession::setRadialGradient)
-        .function("setBlur", &InkscapeSession::setBlur)
-        .function("getTextContent", &InkscapeSession::getTextContent)
-        .function("setTextContent", &InkscapeSession::setTextContent)
         .function("addRect", &InkscapeSession::addRect)
         .function("addEllipse", &InkscapeSession::addEllipse)
         .function("addStar", &InkscapeSession::addStar)
+        .function("addSpiral", &InkscapeSession::addSpiral)
         .function("addPath", &InkscapeSession::addPath)
         .function("addText", &InkscapeSession::addText)
         .function("getPathNodes", &InkscapeSession::getPathNodes)
         .function("setPathD", &InkscapeSession::setPathD)
         .function("booleanOp", &InkscapeSession::booleanOp)
+        .function("eraseWithPath", &InkscapeSession::eraseWithPath)
+        .function("strokeToPath", &InkscapeSession::strokeToPath)
+        .function("pathOffset", &InkscapeSession::pathOffset)
         .function("combinePaths", &InkscapeSession::combinePaths)
         .function("breakApartPath", &InkscapeSession::breakApartPath)
         .function("reversePath", &InkscapeSession::reversePath)
         .function("simplifyPath", &InkscapeSession::simplifyPath)
         .function("objectToPath", &InkscapeSession::objectToPath)
+        .function("applyLpe", &InkscapeSession::applyLpe)
+        .function("listLpes", &InkscapeSession::listLpes)
+        .function("updateLpe", &InkscapeSession::updateLpe)
+        .function("removeLpe", &InkscapeSession::removeLpe)
+        .function("flattenLpe", &InkscapeSession::flattenLpe)
+        .function("snapPoint", &InkscapeSession::snapPoint)
         .function("alignObjects", &InkscapeSession::alignObjects)
         .function("distributeObjects", &InkscapeSession::distributeObjects)
         .function("undo", &InkscapeSession::undo)

@@ -103,11 +103,38 @@ void ObjectSet::applyAffine(Geom::Affine const &affine, bool /*set_i2d*/, bool /
     }
 }
 
+void ObjectSet::toCurves(bool /*skip_undo*/, bool /*interactive*/) {}
+
+void ObjectSet::deleteItems(bool /*skip_undo*/)
+{
+    std::vector<SPObject *> to_del(objects().begin(), objects().end());
+    clear();
+    for (auto *obj : to_del) {
+        if (obj) obj->deleteObject(true, false);
+    }
+}
+
+void copy_object_properties(XML::Node *dest, XML::Node const *src)
+{
+    if (!dest || !src) return;
+    static char const *keys[] = {"style", "transform", "inkscape:label", "clip-path", "mask"};
+    for (char const *k : keys) {
+        if (char const *v = src->attribute(k)) {
+            dest->setAttribute(k, v);
+        }
+    }
+}
+
 } // namespace Inkscape
 
 // ---------------------------------------------------------------------------
 // 3. Gradient transform helpers (minimal safe stubs when transforming items)
 // ---------------------------------------------------------------------------
+
+SPGradient *sp_gradient_ensure_vector_normalized(SPGradient *gradient)
+{
+    return gradient;
+}
 
 SPGradient *sp_gradient_convert_to_userspace(SPGradient *gr, SPItem * /*item*/, char const * /*property*/)
 {

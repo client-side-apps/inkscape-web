@@ -1,20 +1,54 @@
-// Interactive Canvas Viewport, Live Pixel Rulers, Overlays & All 11 Tools (Pure JS)
-import { state, subpathsToSvgD } from './state.js';
+// Interactive Canvas Viewport, Live Rulers, Guides, Smart Snapping, Gradient Handles & 18 Tools (Pure JS)
+import { state, subpathsToSvgD, polylineToRibbonD } from './state.js';
 import { applyStyleToSelection } from './dialogs.js';
 
 const TOOL_HINTS = {
-  select: 'Select (S): Click to select, drag to move, drag empty area for marquee, click again for Rotate handles.',
-  node: 'Node Tool (N): Click a path/shape to show 2Geom Bezier nodes. Drag squares (anchors) or circles (handles).',
+  select: 'Select (S): Click/drag to move, drag empty area for marquee, click again for Rotate handles. Drag rulers to create guides.',
+  node: 'Node Tool (N): Drag anchors/handles, drag empty area to marquee-select multiple nodes, double-click segment to insert node.',
   rect: 'Rectangle (R): Drag on canvas to draw a rectangle (hold Shift for square).',
   ellipse: 'Ellipse (E): Drag on canvas to draw an ellipse (hold Shift for circle).',
   star: 'Star / Polygon (*): Drag from center outward to draw a star.',
-  pen: 'Bezier Pen (B): Click to add points, click+drag for curves, click start node to close, Enter/double-click to finish.',
-  pencil: 'Freehand Pencil (P): Drag to draw a freehand stroke (auto-smoothed with Inkscape Livarot simplify).',
-  text: 'Text Tool (T): Click canvas to place new text (or click existing text to edit it).',
+  spiral: 'Spiral (I): Drag from center outward to create a spiral path.',
+  pen: 'Bezier Pen (B): Click for corners, click+drag for curves, click start node to close, Enter/double-click to finish.',
+  pencil: 'Freehand Pencil (P): Drag to draw a freehand stroke (auto-smoothed with Livarot simplify).',
+  calligraphy: 'Calligraphy (C): Drag to paint angled calligraphic ribbon strokes.',
+  text: 'Text Tool (T): Click canvas to add multi-line text (Shift+Enter for newline) or click existing text to edit.',
+  gradient: 'Gradient Tool (G): Drag handles or stops on canvas, click stop to recolor, double-click gradient line to insert stop.',
   dropper: 'Eyedropper (D): Click canvas to pick Fill color (Shift+Click for Stroke color).',
+  eraser: 'Eraser (X): Drag across shapes to boolean-subtract the erased stroke via Livarot.',
+  spray: 'Spray Tool (A): Select an object first, then drag to spray rotated copies across the canvas.',
+  measure: 'Measure Tool (M): Drag between any two points to measure exact px, mm, ΔX, ΔY, and angle.',
+  page: 'Page Tool: Drag page corners to resize, drag empty area to create a new multi-page artboard.',
   zoom: 'Zoom Tool (Z): Click to zoom in, Shift+Click to zoom out.',
   pan: 'Pan Tool (Space): Drag canvas to pan. Scroll wheel to zoom.',
 };
+
+// Evaluate cubic Bezier at t
+function cubicAt(p0, p1, p2, p3, t) {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+    y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y,
+  };
+}
+
+// De Casteljau split of cubic Bezier (a -> b) at parameter t
+function splitCubicSegment(a, b, t) {
+  const lerp = (p, q) => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+  const p0 = { x: a.x, y: a.y };
+  const p1 = { x: a.outX, y: a.outY };
+  const p2 = { x: b.inX, y: b.inY };
+  const p3 = { x: b.x, y: b.y };
+  const q0 = lerp(p0, p1);
+  const q1 = lerp(p1, p2);
+  const q2 = lerp(p2, p3);
+  const r0 = lerp(q0, q1);
+  const r1 = lerp(q1, q2);
+  const s = lerp(r0, r1);
+  a.outX = q0.x; a.outY = q0.y;
+  b.inX = q2.x; b.inY = q2.y;
+  return { x: s.x, y: s.y, inX: r0.x, inY: r0.y, outX: r1.x, outY: r1.y };
+}
 
 export function initCanvas(actions) {
   const canvas = document.getElementById('inkscape-canvas');
@@ -28,13 +62,50 @@ export function initCanvas(actions) {
 
   let cursorScreen = null;
   let drag = null;
-  let inlineTextTarget = null; // { mode: 'new'|'edit', x, y, id? }
+  let measureLine = null;
+  let inlineTextTarget = null;
+  let snapReqSeq = 0;
 
   const s2dX = (sx) => (sx - state.panX) / state.zoom;
   const s2dY = (sy) => (sy - state.panY) / state.zoom;
   const d2sX = (dx) => state.panX + dx * state.zoom;
   const d2sY = (dy) => state.panY + dy * state.zoom;
-  const snapVal = (v) => (state.snapGrid ? Math.round(v / state.gridStep) * state.gridStep : v);
+
+  async function smartSnap(docX, docY, excludeIds = []) {
+    const sc = state.snapConfig;
+    if (!sc.enabled || !state.engine || !state.engine.ready) {
+      state.snapIndicator = null;
+      return { x: docX, y: docY };
+    }
+    const seq = ++snapReqSeq;
+    try {
+      const threshDoc = 10 / Math.max(0.1, state.zoom);
+      const resStr = await state.engine.call(
+        'snapPoint',
+        docX,
+        docY,
+        excludeIds.join(','),
+        threshDoc,
+        sc.nodes,
+        sc.bbox,
+        sc.page,
+        sc.guides,
+        sc.grid,
+        state.gridStep
+      );
+      if (seq !== snapReqSeq) return { x: docX, y: docY };
+      const res = JSON.parse(resStr);
+      if (res && res.snapped) {
+        state.snapIndicator = res;
+        return { x: res.x, y: res.y };
+      }
+      state.snapIndicator = null;
+      return { x: docX, y: docY };
+    } catch {
+      state.snapIndicator = null;
+      return { x: docX, y: docY };
+    }
+  }
 
   function resizeCanvases() {
     const rect = viewportEl.getBoundingClientRect();
@@ -59,7 +130,6 @@ export function initCanvas(actions) {
     }
     const minor = major / 5;
 
-    // Horizontal ruler
     const hctx = rulerH.getContext('2d');
     const hw = rulerH.width;
     hctx.fillStyle = '#222222';
@@ -86,7 +156,6 @@ export function initCanvas(actions) {
       hctx.stroke();
     }
 
-    // Vertical ruler
     const vctx = rulerV.getContext('2d');
     const vh = rulerV.height;
     vctx.fillStyle = '#222222';
@@ -121,12 +190,11 @@ export function initCanvas(actions) {
   }
 
   function getSelectionUnionBBox() {
-    if (!state.session || !state.selectedIds.length) return null;
+    if (!state.selectedIds.length) return null;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const id of state.selectedIds) {
-      const bj = state.session.getObjectBBox(id);
-      if (!bj || bj === 'null') continue;
-      const b = JSON.parse(bj);
+      const b = state.bboxes[id];
+      if (!b) continue;
       minX = Math.min(minX, b.x);
       minY = Math.min(minY, b.y);
       maxX = Math.max(maxX, b.x + b.width);
@@ -139,24 +207,50 @@ export function initCanvas(actions) {
   function getScaleHandles(b) {
     const sx = d2sX(b.x), sy = d2sY(b.y), sw = b.width * state.zoom, sh = b.height * state.zoom;
     return [
-      { id: 'nw', x: sx,          y: sy,          ax: b.x + b.width, ay: b.y + b.height, cursor: 'nwse-resize' },
-      { id: 'n',  x: sx + sw / 2, y: sy,          ax: b.x + b.width / 2, ay: b.y + b.height, cursor: 'ns-resize' },
-      { id: 'ne', x: sx + sw,     y: sy,          ax: b.x,           ay: b.y + b.height, cursor: 'nesw-resize' },
-      { id: 'e',  x: sx + sw,     y: sy + sh / 2, ax: b.x,           ay: b.y + b.height / 2, cursor: 'ew-resize' },
-      { id: 'se', x: sx + sw,     y: sy + sh,     ax: b.x,           ay: b.y, cursor: 'nwse-resize' },
-      { id: 's',  x: sx + sw / 2, y: sy + sh,     ax: b.x + b.width / 2, ay: b.y, cursor: 'ns-resize' },
-      { id: 'sw', x: sx,          y: sy + sh,     ax: b.x + b.width, ay: b.y, cursor: 'nesw-resize' },
-      { id: 'w',  x: sx,          y: sy + sh / 2, ax: b.x + b.width, ay: b.y + b.height / 2, cursor: 'ew-resize' },
+      { id: 'nw', x: sx,          y: sy,          ax: b.x + b.width, ay: b.y + b.height },
+      { id: 'n',  x: sx + sw / 2, y: sy,          ax: b.x + b.width / 2, ay: b.y + b.height },
+      { id: 'ne', x: sx + sw,     y: sy,          ax: b.x,           ay: b.y + b.height },
+      { id: 'e',  x: sx + sw,     y: sy + sh / 2, ax: b.x,           ay: b.y + b.height / 2 },
+      { id: 'se', x: sx + sw,     y: sy + sh,     ax: b.x,           ay: b.y },
+      { id: 's',  x: sx + sw / 2, y: sy + sh,     ax: b.x + b.width / 2, ay: b.y },
+      { id: 'sw', x: sx,          y: sy + sh,     ax: b.x + b.width, ay: b.y },
+      { id: 'w',  x: sx,          y: sy + sh / 2, ax: b.x + b.width, ay: b.y + b.height / 2 },
     ];
+  }
+
+  function getGradHandleCoords(g) {
+    if (!g) return null;
+    if (g.type === 'linear') {
+      const p1 = { x: d2sX(g.x1), y: d2sY(g.y1) };
+      const p2 = { x: d2sX(g.x2), y: d2sY(g.y2) };
+      const stops = (g.stops || []).map((st, idx) => ({
+        idx,
+        offset: st.offset,
+        color: st.color,
+        sx: p1.x + (p2.x - p1.x) * st.offset,
+        sy: p1.y + (p2.y - p1.y) * st.offset,
+      }));
+      return { type: 'linear', p1, p2, stops };
+    }
+    const pc = { x: d2sX(g.cx), y: d2sY(g.cy) };
+    const pr = { x: d2sX(g.cx + g.r), y: d2sY(g.cy) };
+    const stops = (g.stops || []).map((st, idx) => ({
+      idx,
+      offset: st.offset,
+      color: st.color,
+      sx: pc.x + (pr.x - pc.x) * st.offset,
+      sy: pc.y + (pr.y - pc.y) * st.offset,
+    }));
+    return { type: 'radial', pc, pr, stops };
   }
 
   function drawOverlays() {
     ctx.save();
 
     // 1. Optional Page Grid
-    if (state.showGrid && state.session) {
-      const dw = state.session.getWidth();
-      const dh = state.session.getHeight();
+    if (state.showGrid) {
+      const dw = state.docWidth;
+      const dh = state.docHeight;
       const step = state.gridStep;
       const px0 = d2sX(0), py0 = d2sY(0), pw = dw * state.zoom, ph = dh * state.zoom;
       ctx.save();
@@ -180,7 +274,76 @@ export function initCanvas(actions) {
       ctx.restore();
     }
 
-    // 2. Select tool overlays (BBox + 8 scale handles or 4 corner rotate handles)
+    // 2. Guides (SPGuide lines in cyan)
+    for (const g of state.guides) {
+      const isMoving = drag && drag.kind === 'move-guide' && drag.guide.id === g.id;
+      ctx.strokeStyle = isMoving ? '#f43f5e' : 'rgba(34, 211, 238, 0.85)';
+      ctx.lineWidth = isMoving ? 1.5 : 1;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      if (g.horizontal) {
+        const sy = Math.round(d2sY(g.y)) + 0.5;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(canvas.width, sy);
+      } else {
+        const sx = Math.round(d2sX(g.x)) + 0.5;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, canvas.height);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (drag && drag.kind === 'new-guide') {
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (drag.horizontal) {
+        const sy = Math.round(d2sY(drag.docPos)) + 0.5;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(canvas.width, sy);
+      } else {
+        const sx = Math.round(d2sX(drag.docPos)) + 0.5;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, canvas.height);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 3. Page Tool overlays (all SPPages + corner handles)
+    if (state.tool === 'page' || state.pages.length > 1) {
+      for (const pg of state.pages) {
+        const sx = d2sX(pg.x), sy = d2sY(pg.y), sw = pg.width * state.zoom, sh = pg.height * state.zoom;
+        const isSel = state.tool === 'page' && pg.id === state.selectedPageId;
+        ctx.strokeStyle = isSel ? '#38bdf8' : 'rgba(148, 163, 184, 0.6)';
+        ctx.lineWidth = isSel ? 2 : 1;
+        ctx.setLineDash(state.tool === 'page' ? [] : [4, 4]);
+        ctx.strokeRect(sx, sy, sw, sh);
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = isSel ? '#0284c7' : '#334155';
+        const lbl = `${pg.label || pg.id} (${Math.round(pg.width)}×${Math.round(pg.height)})`;
+        ctx.font = '10.5px system-ui, sans-serif';
+        const tw = ctx.measureText(lbl).width + 10;
+        ctx.fillRect(sx, sy - 18, tw, 17);
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(lbl, sx + 5, sy - 6);
+
+        if (state.tool === 'page') {
+          const corners = [[sx, sy], [sx + sw, sy], [sx + sw, sy + sh], [sx, sy + sh]];
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#0284c7';
+          ctx.lineWidth = 1.5;
+          for (const [cx, cy] of corners) {
+            ctx.fillRect(cx - 4.5, cy - 4.5, 9, 9);
+            ctx.strokeRect(cx - 4.5, cy - 4.5, 9, 9);
+          }
+        }
+      }
+    }
+
+    // 4. Select tool overlays
     if (state.tool === 'select' && state.selectedIds.length > 0) {
       const b = getSelectionUnionBBox();
       if (b) {
@@ -201,10 +364,7 @@ export function initCanvas(actions) {
             ctx.strokeRect(h.x - 4, h.y - 4, 8, 8);
           }
         } else {
-          // Rotate mode: corner circular handles + center pivot crosshair
-          const corners = [
-            [sx, sy], [sx + sw, sy], [sx + sw, sy + sh], [sx, sy + sh]
-          ];
+          const corners = [[sx, sy], [sx + sw, sy], [sx + sw, sy + sh], [sx, sy + sh]];
           ctx.fillStyle = '#38bdf8';
           ctx.strokeStyle = '#0f172a';
           ctx.lineWidth = 1.4;
@@ -214,7 +374,6 @@ export function initCanvas(actions) {
             ctx.fill();
             ctx.stroke();
           }
-          // Center rotation pivot crosshair
           const mx = sx + sw / 2, my = sy + sh / 2;
           ctx.strokeStyle = '#38bdf8';
           ctx.beginPath();
@@ -225,11 +384,67 @@ export function initCanvas(actions) {
       }
     }
 
-    // 3. Node Tool overlays (2Geom Bezier paths + anchor squares + handle circles)
+    // 5. On-Canvas Gradient Tool overlays (G)
+    if (state.tool === 'gradient' && state.activeGradient) {
+      const gh = getGradHandleCoords(state.activeGradient);
+      if (gh) {
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        if (gh.type === 'linear') {
+          ctx.moveTo(gh.p1.x, gh.p1.y);
+          ctx.lineTo(gh.p2.x, gh.p2.y);
+        } else {
+          ctx.moveTo(gh.pc.x, gh.pc.y);
+          ctx.lineTo(gh.pr.x, gh.pr.y);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        if (gh.type === 'linear') {
+          ctx.moveTo(gh.p1.x, gh.p1.y);
+          ctx.lineTo(gh.p2.x, gh.p2.y);
+        } else {
+          ctx.moveTo(gh.pc.x, gh.pc.y);
+          ctx.lineTo(gh.pr.x, gh.pr.y);
+        }
+        ctx.stroke();
+
+        // Draw radial outer circle lightly
+        if (gh.type === 'radial') {
+          const radPx = Math.hypot(gh.pr.x - gh.pc.x, gh.pr.y - gh.pc.y);
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.arc(gh.pc.x, gh.pc.y, radPx, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Draw stops
+        for (const st of gh.stops) {
+          const isSel = st.idx === state.selectedGradStop;
+          ctx.fillStyle = st.color || '#ffffff';
+          ctx.strokeStyle = isSel ? '#facc15' : '#ffffff';
+          ctx.lineWidth = isSel ? 2.8 : 2;
+          ctx.beginPath();
+          if (st.idx === 0) {
+            ctx.rect(st.sx - 6, st.sy - 6, 12, 12);
+          } else {
+            ctx.arc(st.sx, st.sy, isSel ? 7 : 5.5, 0, Math.PI * 2);
+          }
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 6. Node Tool overlays (multi-node selection + 2Geom Bezier skeleton)
     if (state.tool === 'node' && state.nodeSubpaths.length > 0) {
-      // Draw crisp path skeleton
       ctx.strokeStyle = '#ef4444';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.25;
       for (const sub of state.nodeSubpaths) {
         const ns = sub.nodes;
         if (ns.length < 2) continue;
@@ -246,13 +461,13 @@ export function initCanvas(actions) {
         ctx.stroke();
       }
 
-      // Draw handles and anchor nodes
       for (let s = 0; s < state.nodeSubpaths.length; s++) {
         const ns = state.nodeSubpaths[s].nodes;
         for (let i = 0; i < ns.length; i++) {
           const n = ns[i];
           const nx = d2sX(n.x), ny = d2sY(n.y);
-          const isSel = state.selectedNode && state.selectedNode.subIdx === s && state.selectedNode.nodeIdx === i;
+          const isSel = state.selectedNodes.has(`${s}:${i}`) ||
+            (state.selectedNode && state.selectedNode.subIdx === s && state.selectedNode.nodeIdx === i);
 
           if (state.showNodeHandles) {
             const drawHandle = (hx, hy) => {
@@ -283,7 +498,7 @@ export function initCanvas(actions) {
       }
     }
 
-    // 4. Pen Tool live preview
+    // 7. Pen Tool live preview
     if (state.tool === 'pen' && state.penPoints.length > 0) {
       const pts = state.penPoints;
       ctx.strokeStyle = '#22c55e';
@@ -310,37 +525,37 @@ export function initCanvas(actions) {
       }
     }
 
-    // 5. Active drag preview (marquee, rect, ellipse, star, pencil)
+    // 8. Active drag previews
     if (drag) {
-      if (drag.kind === 'marquee') {
+      if (drag.kind === 'marquee' || drag.kind === 'node-marquee') {
         const x = Math.min(drag.startX, drag.curX);
         const y = Math.min(drag.startY, drag.curY);
         const w = Math.abs(drag.curX - drag.startX);
         const h = Math.abs(drag.curY - drag.startY);
-        ctx.fillStyle = 'rgba(53, 132, 228, 0.16)';
-        ctx.strokeStyle = '#38bdf8';
+        ctx.fillStyle = drag.kind === 'node-marquee' ? 'rgba(250, 204, 21, 0.14)' : 'rgba(53, 132, 228, 0.16)';
+        ctx.strokeStyle = drag.kind === 'node-marquee' ? '#facc15' : '#38bdf8';
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 3]);
         ctx.fillRect(x, y, w, h);
         ctx.strokeRect(x, y, w, h);
         ctx.setLineDash([]);
-      } else if (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse') {
+      } else if (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse' || drag.kind === 'draw-page') {
         const x0 = d2sX(Math.min(drag.dx0, drag.dx1));
         const y0 = d2sY(Math.min(drag.dy0, drag.dy1));
         const w = Math.abs(drag.dx1 - drag.dx0) * state.zoom;
         const h = Math.abs(drag.dy1 - drag.dy0) * state.zoom;
-        ctx.strokeStyle = '#38bdf8';
-        ctx.fillStyle = 'rgba(53, 132, 228, 0.25)';
+        ctx.strokeStyle = drag.kind === 'draw-page' ? '#22c55e' : '#38bdf8';
+        ctx.fillStyle = drag.kind === 'draw-page' ? 'rgba(34, 197, 94, 0.12)' : 'rgba(53, 132, 228, 0.25)';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 3]);
-        if (drag.kind === 'draw-rect') {
-          ctx.fillRect(x0, y0, w, h);
-          ctx.strokeRect(x0, y0, w, h);
-        } else {
+        if (drag.kind === 'draw-ellipse') {
           ctx.beginPath();
           ctx.ellipse(x0 + w / 2, y0 + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+        } else {
+          ctx.fillRect(x0, y0, w, h);
+          ctx.strokeRect(x0, y0, w, h);
         }
         ctx.setLineDash([]);
       } else if (drag.kind === 'draw-star') {
@@ -362,6 +577,22 @@ export function initCanvas(actions) {
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+      } else if (drag.kind === 'draw-spiral') {
+        const rMax = Math.hypot(drag.dx1 - drag.dx0, drag.dy1 - drag.dy0);
+        const steps = Math.max(32, Math.round(state.spiralTurns * 36));
+        const maxA = state.spiralTurns * Math.PI * 2;
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = Math.max(1.5, state.defaultStrokeW * state.zoom);
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          const r = rMax * Math.pow(t, Math.max(0.2, state.spiralDivergence));
+          const sx = d2sX(drag.dx0 + r * Math.cos(t * maxA));
+          const sy = d2sY(drag.dy0 + r * Math.sin(t * maxA));
+          if (i === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
       } else if (drag.kind === 'pencil' && drag.pts.length > 1) {
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = Math.max(1.5, state.defaultStrokeW * state.zoom);
@@ -369,44 +600,143 @@ export function initCanvas(actions) {
         ctx.lineJoin = 'round';
         ctx.beginPath();
         ctx.moveTo(d2sX(drag.pts[0][0]), d2sY(drag.pts[0][1]));
-        for (let i = 1; i < drag.pts.length; i++) {
-          ctx.lineTo(d2sX(drag.pts[i][0]), d2sY(drag.pts[i][1]));
-        }
+        for (let i = 1; i < drag.pts.length; i++) ctx.lineTo(d2sX(drag.pts[i][0]), d2sY(drag.pts[i][1]));
         ctx.stroke();
+      } else if ((drag.kind === 'calligraphy' || drag.kind === 'eraser') && drag.pts.length > 1) {
+        ctx.strokeStyle = drag.kind === 'eraser' ? 'rgba(239, 68, 68, 0.55)' : state.defaultFill;
+        ctx.lineWidth = (drag.kind === 'eraser' ? state.eraserWidth : state.calligraphyWidth) * state.zoom;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(d2sX(drag.pts[0].x), d2sY(drag.pts[0].y));
+        for (let i = 1; i < drag.pts.length; i++) ctx.lineTo(d2sX(drag.pts[i].x), d2sY(drag.pts[i].y));
+        ctx.stroke();
+      } else if (drag.kind === 'grad-new') {
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(d2sX(drag.dx0), d2sY(drag.dy0));
+        ctx.lineTo(d2sX(drag.dx1), d2sY(drag.dy1));
+        ctx.stroke();
+      }
+    }
+
+    // 9. Measure Tool Caliper HUD
+    if (measureLine) {
+      const x1 = d2sX(measureLine.x1), y1 = d2sY(measureLine.y1);
+      const x2 = d2sX(measureLine.x2), y2 = d2sY(measureLine.y2);
+      const ddx = measureLine.x2 - measureLine.x1;
+      const ddy = measureLine.y2 - measureLine.y1;
+      const distPx = Math.hypot(ddx, ddy);
+      const distMm = distPx * 25.4 / 96.0;
+      const deg = (Math.atan2(-ddy, ddx) * 180) / Math.PI;
+
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
+        ctx.beginPath();
+        ctx.moveTo(cx - 6, cy); ctx.lineTo(cx + 6, cy);
+        ctx.moveTo(cx, cy - 6); ctx.lineTo(cx, cy + 6);
+        ctx.stroke();
+      }
+
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2 - 22;
+      const label = `${distPx.toFixed(1)} px (${distMm.toFixed(1)} mm) · Δ(${ddx.toFixed(0)}, ${ddy.toFixed(0)}) · ${deg.toFixed(1)}°`;
+      ctx.font = '11px ui-monospace, monospace';
+      const tw = ctx.measureText(label).width + 14;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(mx - tw / 2, my - 11, tw, 22, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(label, mx - tw / 2 + 7, my + 4);
+    }
+
+    // 10. Smart Snap Magenta Crosshair & Alignment Guides
+    if (state.snapIndicator && state.snapIndicator.snapped) {
+      const sn = state.snapIndicator;
+      const sx = d2sX(sn.x), sy = d2sY(sn.y);
+      ctx.strokeStyle = 'rgba(232, 121, 249, 0.75)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      if (sn.hasAlignX) {
+        const ax = Math.round(d2sX(sn.alignX)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(ax, 0); ctx.lineTo(ax, canvas.height); ctx.stroke();
+      }
+      if (sn.hasAlignY) {
+        const ay = Math.round(d2sY(sn.alignY)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(canvas.width, ay); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      // Magenta diamond/crosshair
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx - 7, sy - 7); ctx.lineTo(sx + 7, sy + 7);
+      ctx.moveTo(sx + 7, sy - 7); ctx.lineTo(sx - 7, sy + 7);
+      ctx.stroke();
+
+      if (sn.label) {
+        ctx.font = '10px system-ui, sans-serif';
+        const tw = ctx.measureText(sn.label).width + 10;
+        ctx.fillStyle = 'rgba(134, 25, 143, 0.92)';
+        ctx.fillRect(sx + 9, sy - 18, tw, 16);
+        ctx.fillStyle = '#fdf4ff';
+        ctx.fillText(sn.label, sx + 14, sy - 6);
       }
     }
 
     ctx.restore();
   }
 
-  function render() {
-    if (!state.session) return;
-    resizeCanvases();
-    const t0 = performance.now();
-    const view = state.session.renderViewport(canvas.width, canvas.height, state.panX, state.panY, state.zoom, state.checkerboard);
-    const copy = new Uint8ClampedArray(view.length);
-    copy.set(view);
-    state.lastFrameRgba = copy;
-    state.lastFrameW = canvas.width;
-    state.lastFrameH = canvas.height;
-    ctx.putImageData(new ImageData(copy, canvas.width, canvas.height), 0, 0);
-    const dt = performance.now() - t0;
-
+  // Instant 60fps main-thread overlay repaint using last cached Worker ImageData
+  function redrawOverlays() {
+    if (state.lastFrameImageData && state.lastFrameW === canvas.width && state.lastFrameH === canvas.height) {
+      ctx.putImageData(state.lastFrameImageData, 0, 0);
+    }
     drawOverlays();
     drawRulers();
+  }
 
-    document.getElementById('status-render').textContent = `${dt.toFixed(1)} ms`;
-    const zSel = document.getElementById('status-zoom-select');
-    const pct = Math.round(state.zoom * 100);
-    const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
-    if (match) zSel.value = match.value;
+  function render() {
+    if (!state.engine || !state.engine.ready) return;
+    resizeCanvases();
+    const w = canvas.width;
+    const h = canvas.height;
+    state.engine.scheduleRender(w, h, state.panX, state.panY, state.zoom, state.checkerboard, (frame) => {
+      const rgba = new Uint8ClampedArray(frame.rgba);
+      state.lastFrameRgba = rgba;
+      state.lastFrameW = frame.w;
+      state.lastFrameH = frame.h;
+      if (frame.w === canvas.width && frame.h === canvas.height) {
+        state.lastFrameImageData = new ImageData(rgba, frame.w, frame.h);
+        ctx.putImageData(state.lastFrameImageData, 0, 0);
+      }
+      drawOverlays();
+      drawRulers();
+
+      document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms`;
+      const zSel = document.getElementById('status-zoom-select');
+      const pct = Math.round(state.zoom * 100);
+      const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
+      if (match) zSel.value = match.value;
+    });
   }
 
   function fitPage() {
-    if (!state.session) return;
     resizeCanvases();
-    const dw = state.session.getWidth() || 800;
-    const dh = state.session.getHeight() || 600;
+    const dw = state.docWidth || 800;
+    const dh = state.docHeight || 600;
     const pad = 42;
     state.zoom = Math.max(0.1, Math.min((canvas.width - pad * 2) / dw, (canvas.height - pad * 2) / dh, 2.0));
     state.panX = Math.round((canvas.width - dw * state.zoom) / 2);
@@ -414,70 +744,84 @@ export function initCanvas(actions) {
     render();
   }
 
-  function setTool(nextTool) {
-    // Commit pending pen path if leaving pen tool
+  async function setTool(nextTool) {
     if (state.tool === 'pen' && nextTool !== 'pen' && state.penPoints.length >= 2) {
-      finishPenPath(false);
+      await finishPenPath(false);
     }
     state.tool = nextTool;
+    state.snapIndicator = null;
+    if (nextTool !== 'measure') measureLine = null;
     document.querySelectorAll('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === nextTool));
 
     if (nextTool === 'node') {
       state.nodeEditId = state.selectedIds[0] || null;
-      state.nodeSubpaths = (state.nodeEditId && state.session) ? JSON.parse(state.session.getPathNodes(state.nodeEditId)) : [];
       state.selectedNode = null;
+      state.selectedNodes = new Set();
     } else {
       state.nodeEditId = null;
       state.nodeSubpaths = [];
       state.selectedNode = null;
+      state.selectedNodes = new Set();
+    }
+
+    if (nextTool === 'page' && state.pages.length && !state.selectedPageId) {
+      state.selectedPageId = state.pages[0].id;
     }
 
     const cursors = {
       select: 'default', node: 'crosshair', rect: 'crosshair', ellipse: 'crosshair',
-      star: 'crosshair', pen: 'crosshair', pencil: 'crosshair', text: 'text',
-      dropper: 'copy', zoom: 'zoom-in', pan: 'grab',
+      star: 'crosshair', spiral: 'crosshair', pen: 'crosshair', pencil: 'crosshair',
+      calligraphy: 'crosshair', text: 'text', gradient: 'crosshair', dropper: 'copy',
+      eraser: 'cell', spray: 'crosshair', measure: 'crosshair', page: 'crosshair',
+      zoom: 'zoom-in', pan: 'grab',
     };
     canvas.style.cursor = cursors[nextTool] || 'default';
     state.setStatus(TOOL_HINTS[nextTool] || '');
-    state.refreshUI();
+    await state.refreshUI();
     render();
   }
 
-  function finishPenPath(closed) {
-    if (!state.session || state.penPoints.length < 2) {
+  async function finishPenPath(closed) {
+    if (!state.engine || state.penPoints.length < 2) {
       state.penPoints = [];
-      render();
+      redrawOverlays();
       return;
     }
     const d = subpathsToSvgD([{ closed, nodes: state.penPoints }]);
     const fill = closed ? state.defaultFill : 'none';
-    const id = state.session.addPath(d, fill, state.defaultStroke, state.defaultStrokeW);
+    const id = await state.engine.call('addPath', d, fill, state.defaultStroke, state.defaultStrokeW);
     state.penPoints = [];
     state.penCursor = null;
     if (id) state.selectedIds = [id];
-    state.refreshUI();
+    state.recordHistory('Create Bezier path');
+    await state.refreshUI();
     render();
     state.setStatus(`Created Bezier path #${id}`);
   }
 
-  // Inline text commit
-  function commitInlineText() {
-    if (!inlineTextTarget || !state.session) return;
-    const text = inlineInput.value.trim();
+  // Multi-line Inline Text Commit
+  async function commitInlineText() {
+    if (!inlineTextTarget || !state.engine) return;
+    const text = inlineInput.value.replace(/\r/g, '');
     inlineBox.classList.add('hidden');
-    if (text) {
+    if (text.trim()) {
       if (inlineTextTarget.mode === 'edit' && inlineTextTarget.id) {
-        state.session.setTextContent(inlineTextTarget.id, text);
+        await state.engine.call('setTextContent', inlineTextTarget.id, text);
         state.selectedIds = [inlineTextTarget.id];
+        state.recordHistory('Edit text');
       } else {
-        const id = state.session.addText(inlineTextTarget.x, inlineTextTarget.y, text, state.textSize, state.textFont, state.defaultFill);
+        const id = await state.engine.call('addText', inlineTextTarget.x, inlineTextTarget.y, text, state.textSize, state.textFont, state.defaultFill);
         if (id) {
-          if (state.textBold) state.session.setStyleProperty(id, 'font-weight', 'bold');
-          if (state.textItalic) state.session.setStyleProperty(id, 'font-style', 'italic');
+          if (state.textBold) await state.engine.call('setStyleProperty', id, 'font-weight', 'bold');
+          if (state.textItalic) await state.engine.call('setStyleProperty', id, 'font-style', 'italic');
+          if (state.textAlign && state.textAlign !== 'start') {
+            await state.engine.call('setStyleProperty', id, 'text-anchor', state.textAlign);
+          }
           state.selectedIds = [id];
+          state.recordHistory('Create text');
         }
       }
-      state.refreshUI();
+      await state.refreshUI();
       render();
     }
     inlineTextTarget = null;
@@ -485,14 +829,102 @@ export function initCanvas(actions) {
 
   inlineOk.addEventListener('click', commitInlineText);
   inlineInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); commitInlineText(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitInlineText(); }
     if (e.key === 'Escape') { inlineBox.classList.add('hidden'); inlineTextTarget = null; }
   });
 
-  // Node tool hit-testing helper
+  // Ruler Drag-to-Create Guides
+  function setupRulerGuideDrag(rulerEl, horizontal) {
+    rulerEl.addEventListener('pointerdown', (e) => {
+      if (!state.engine || !state.engine.ready) return;
+      e.preventDefault();
+      rulerEl.setPointerCapture(e.pointerId);
+      const rect = canvas.getBoundingClientRect();
+      const docPos = horizontal ? s2dY(e.clientY - rect.top) : s2dX(e.clientX - rect.left);
+      drag = { kind: 'new-guide', horizontal, docPos };
+      redrawOverlays();
+    });
+    rulerEl.addEventListener('pointermove', (e) => {
+      if (!drag || drag.kind !== 'new-guide') return;
+      const rect = canvas.getBoundingClientRect();
+      drag.docPos = drag.horizontal ? s2dY(e.clientY - rect.top) : s2dX(e.clientX - rect.left);
+      redrawOverlays();
+    });
+    rulerEl.addEventListener('pointerup', async (e) => {
+      if (!drag || drag.kind !== 'new-guide') return;
+      const finished = drag;
+      drag = null;
+      const rect = canvas.getBoundingClientRect();
+      const inside = finished.horizontal ? (e.clientY > rect.top + 4) : (e.clientX > rect.left + 4);
+      if (inside) {
+        const gx = finished.horizontal ? 0 : finished.docPos;
+        const gy = finished.horizontal ? finished.docPos : 0;
+        await state.engine.call('addGuide', gx, gy, finished.horizontal);
+        state.recordHistory(finished.horizontal ? 'Add horizontal guide' : 'Add vertical guide');
+        await state.refreshUI();
+        state.setStatus(`Added ${finished.horizontal ? 'horizontal' : 'vertical'} guide at ${Math.round(finished.docPos)}px`);
+      }
+      redrawOverlays();
+    });
+  }
+  setupRulerGuideDrag(rulerH, true);
+  setupRulerGuideDrag(rulerV, false);
+
+  // Drag & Drop SVG or Raster Image onto Canvas Viewport
+  viewportEl.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    viewportEl.classList.add('drop-active');
+  });
+  viewportEl.addEventListener('dragleave', () => viewportEl.classList.remove('drop-active'));
+  viewportEl.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    viewportEl.classList.remove('drop-active');
+    const file = e.dataTransfer?.files?.[0];
+    if (!file || !state.engine) return;
+    if (file.name.toLowerCase().endsWith('.svg') || file.type === 'image/svg+xml') {
+      const text = await file.text();
+      if (await state.engine.call('loadSvg', text)) {
+        state.selectedIds = [];
+        state.nodeEditId = null;
+        state.recordHistory(`Drop ${file.name}`);
+        await state.refreshUI();
+        fitPage();
+        state.setStatus(`Loaded dropped SVG: ${file.name}`);
+      }
+    } else if (file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUri = reader.result;
+        const img = new Image();
+        img.onload = async () => {
+          const maxDim = 360;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.round(img.width * scale);
+          const h = Math.round(img.height * scale);
+          const rect = canvas.getBoundingClientRect();
+          const dx = s2dX(e.clientX - rect.left) - w / 2;
+          const dy = s2dY(e.clientY - rect.top) - h / 2;
+          const id = await state.engine.call('addImage', dataUri, dx, dy, w, h);
+          if (id) {
+            state.selectedIds = [id];
+            state.recordHistory(`Import image ${file.name}`);
+            await state.refreshUI();
+            render();
+            if (typeof state.loadTraceImageFromDataUrl === 'function') {
+              state.loadTraceImageFromDataUrl(dataUri);
+            }
+            state.setStatus(`Imported ${file.name} (${img.width}×${img.height}) — open Trace tab to vectorize with Potrace.`);
+          }
+        };
+        img.src = dataUri;
+      };
+      reader.readAsDataURL(file);
+    }
+  });
+
+  // Node hit-testing helper
   function hitTestNodeOrHandle(sx, sy) {
     const tol = 8;
-    // Check handles first
     if (state.showNodeHandles) {
       for (let s = 0; s < state.nodeSubpaths.length; s++) {
         const ns = state.nodeSubpaths[s].nodes;
@@ -507,7 +939,6 @@ export function initCanvas(actions) {
         }
       }
     }
-    // Then check anchors
     for (let s = 0; s < state.nodeSubpaths.length; s++) {
       const ns = state.nodeSubpaths[s].nodes;
       for (let i = 0; i < ns.length; i++) {
@@ -520,17 +951,55 @@ export function initCanvas(actions) {
     return null;
   }
 
+  function findClosestBezierSegment(sx, sy) {
+    let best = null;
+    for (let s = 0; s < state.nodeSubpaths.length; s++) {
+      const sub = state.nodeSubpaths[s];
+      const ns = sub.nodes;
+      const segCount = sub.closed ? ns.length : ns.length - 1;
+      for (let i = 0; i < segCount; i++) {
+        const a = ns[i];
+        const b = ns[(i + 1) % ns.length];
+        const p0 = { x: d2sX(a.x), y: d2sY(a.y) };
+        const p1 = { x: d2sX(a.outX), y: d2sY(a.outY) };
+        const p2 = { x: d2sX(b.inX), y: d2sY(b.inY) };
+        const p3 = { x: d2sX(b.x), y: d2sY(b.y) };
+        for (let step = 1; step < 20; step++) {
+          const t = step / 20;
+          const pt = cubicAt(p0, p1, p2, p3, t);
+          const dist = Math.hypot(pt.x - sx, pt.y - sy);
+          if (dist < 10 && (!best || dist < best.dist)) {
+            best = { subIdx: s, segIdx: i, t, dist };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  async function pushActiveGradient(commit) {
+    const g = state.activeGradient;
+    const targetId = state.selectedIds[0];
+    if (!g || !targetId || !state.engine) return;
+    const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+    const stopsJson = JSON.stringify(g.stops);
+    if (g.type === 'radial') {
+      await state.engine.call('setRadialGradientStops', targetId, prop, g.cx, g.cy, g.r, stopsJson, commit);
+    } else {
+      await state.engine.call('setLinearGradientStops', targetId, prop, g.x1, g.y1, g.x2, g.y2, stopsJson, commit);
+    }
+  }
+
   // Pointer Events
-  canvas.addEventListener('pointerdown', (e) => {
-    if (!state.session) return;
+  canvas.addEventListener('pointerdown', async (e) => {
+    if (!state.engine || !state.engine.ready) return;
     canvas.setPointerCapture(e.pointerId);
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const dx = snapVal(s2dX(sx));
-    const dy = snapVal(s2dY(sy));
+    const rawDx = s2dX(sx);
+    const rawDy = s2dY(sy);
 
-    // Middle mouse or Pan tool
     if (state.tool === 'pan' || e.button === 1) {
       drag = { kind: 'pan', startX: sx, startY: sy, origPanX: state.panX, origPanY: state.panY };
       canvas.style.cursor = 'grabbing';
@@ -552,30 +1021,35 @@ export function initCanvas(actions) {
         const px = Math.max(0, Math.min(state.lastFrameW - 1, Math.floor(sx)));
         const py = Math.max(0, Math.min(state.lastFrameH - 1, Math.floor(sy)));
         const idx = (py * state.lastFrameW + px) * 4;
-        const r = state.lastFrameRgba[idx];
-        const g = state.lastFrameRgba[idx + 1];
-        const b = state.lastFrameRgba[idx + 2];
-        const hex = '#' + [r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('');
+        const hex = '#' + [state.lastFrameRgba[idx], state.lastFrameRgba[idx + 1], state.lastFrameRgba[idx + 2]]
+          .map((c) => c.toString(16).padStart(2, '0')).join('');
         const prop = e.shiftKey ? 'stroke' : 'fill';
         if (prop === 'fill') state.defaultFill = hex;
         else state.defaultStroke = hex;
-        applyStyleToSelection(prop, hex, true);
+        await applyStyleToSelection(prop, hex, true);
         state.setStatus(`Picked ${hex} -> ${prop}`);
       }
       return;
     }
 
+    if (state.tool === 'measure') {
+      measureLine = { x1: rawDx, y1: rawDy, x2: rawDx, y2: rawDy };
+      drag = { kind: 'measure' };
+      redrawOverlays();
+      return;
+    }
+
     if (state.tool === 'text') {
-      const hit = state.session.pickAt(sx, sy, state.panX, state.panY, state.zoom);
+      const hit = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
       const hitObj = state.objects.find((o) => o.id === hit);
-      inlineBox.style.left = `${Math.min(canvas.width - 270, Math.max(8, sx))}px`;
-      inlineBox.style.top = `${Math.min(canvas.height - 40, Math.max(8, sy - 16))}px`;
+      inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, sx))}px`;
+      inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, sy - 16))}px`;
       inlineBox.classList.remove('hidden');
       if (hitObj && hitObj.isText) {
-        inlineTextTarget = { mode: 'edit', id: hit, x: dx, y: dy };
-        inlineInput.value = state.session.getTextContent(hit);
+        inlineTextTarget = { mode: 'edit', id: hit, x: rawDx, y: rawDy };
+        inlineInput.value = await state.engine.call('getTextContent', hit);
       } else {
-        inlineTextTarget = { mode: 'new', x: dx, y: dy };
+        inlineTextTarget = { mode: 'new', x: rawDx, y: rawDy };
         inlineInput.value = '';
       }
       inlineInput.focus();
@@ -583,7 +1057,79 @@ export function initCanvas(actions) {
       return;
     }
 
-    if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'star') {
+    // Page Tool
+    if (state.tool === 'page') {
+      for (const pg of state.pages) {
+        const psx = d2sX(pg.x), psy = d2sY(pg.y), psw = pg.width * state.zoom, psh = pg.height * state.zoom;
+        const corners = [
+          { id: 'nw', x: psx, y: psy },
+          { id: 'ne', x: psx + psw, y: psy },
+          { id: 'se', x: psx + psw, y: psy + psh },
+          { id: 'sw', x: psx, y: psy + psh },
+        ];
+        for (const c of corners) {
+          if (Math.hypot(c.x - sx, c.y - sy) <= 9) {
+            state.selectedPageId = pg.id;
+            drag = { kind: 'resize-page', page: { ...pg }, corner: c.id };
+            redrawOverlays();
+            return;
+          }
+        }
+        if (sx >= psx && sx <= psx + psw && sy >= psy && sy <= psy + psh) {
+          state.selectedPageId = pg.id;
+          drag = { kind: 'move-page', page: { ...pg }, startDocX: rawDx, startDocY: rawDy, moved: false };
+          await state.refreshUI();
+          redrawOverlays();
+          return;
+        }
+      }
+      drag = { kind: 'draw-page', dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy };
+      return;
+    }
+
+    // Gradient Tool (G)
+    if (state.tool === 'gradient') {
+      if (state.activeGradient && state.selectedIds.length) {
+        const gh = getGradHandleCoords(state.activeGradient);
+        if (gh) {
+          // Check stops first
+          for (let i = gh.stops.length - 1; i >= 0; i--) {
+            const st = gh.stops[i];
+            if (Math.hypot(st.sx - sx, st.sy - sy) <= 9) {
+              state.selectedGradStop = st.idx;
+              if (gh.type === 'linear' && st.idx === 0) {
+                drag = { kind: 'grad-p1', moved: false };
+              } else if (gh.type === 'linear' && st.idx === gh.stops.length - 1) {
+                drag = { kind: 'grad-p2', moved: false };
+              } else if (gh.type === 'radial' && st.idx === 0) {
+                drag = { kind: 'grad-center', moved: false };
+              } else if (gh.type === 'radial' && st.idx === gh.stops.length - 1) {
+                drag = { kind: 'grad-radius', moved: false };
+              } else {
+                drag = { kind: 'grad-stop', stopIdx: st.idx, moved: false };
+              }
+              await state.refreshUI();
+              redrawOverlays();
+              return;
+            }
+          }
+        }
+      }
+      // Click to select object or drag to create a fresh linear gradient on it
+      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      if (picked) {
+        state.selectedIds = [picked];
+        drag = { kind: 'grad-new', targetId: picked, dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy, moved: false };
+        await state.refreshUI();
+        redrawOverlays();
+      }
+      return;
+    }
+
+    const snapped = await smartSnap(rawDx, rawDy, []);
+    const dx = snapped.x, dy = snapped.y;
+
+    if (state.tool === 'rect' || state.tool === 'ellipse' || state.tool === 'star' || state.tool === 'spiral') {
       drag = { kind: `draw-${state.tool}`, dx0: dx, dy0: dy, dx1: dx, dy1: dy };
       return;
     }
@@ -593,52 +1139,92 @@ export function initCanvas(actions) {
       return;
     }
 
+    if (state.tool === 'calligraphy') {
+      const hw = state.calligraphyWidth * 0.5 * (0.45 + 0.75 * (e.pressure || 0.5));
+      drag = { kind: 'calligraphy', pts: [{ x: dx, y: dy, hw }] };
+      return;
+    }
+
+    if (state.tool === 'eraser') {
+      drag = { kind: 'eraser', pts: [{ x: dx, y: dy, hw: state.eraserWidth * 0.5 }] };
+      return;
+    }
+
+    if (state.tool === 'spray') {
+      if (!state.selectedIds.length) {
+        state.setStatus('Select an object first, then drag with Spray Tool (A).');
+        return;
+      }
+      drag = { kind: 'spray', sourceId: state.selectedIds[0], lastX: rawDx, lastY: rawDy, count: 0, busy: false };
+      return;
+    }
+
     if (state.tool === 'pen') {
-      // Close if clicking near starting point
       if (state.penPoints.length >= 3) {
         const p0 = state.penPoints[0];
         if (Math.hypot(d2sX(p0.x) - sx, d2sY(p0.y) - sy) < 10) {
-          finishPenPath(true);
+          await finishPenPath(true);
           return;
         }
       }
       const pt = { x: dx, y: dy, inX: dx, inY: dy, outX: dx, outY: dy };
       state.penPoints.push(pt);
       drag = { kind: 'pen-handle', pt };
-      render();
+      redrawOverlays();
       return;
     }
 
     if (state.tool === 'node') {
       const hitNode = hitTestNodeOrHandle(sx, sy);
       if (hitNode) {
+        const key = `${hitNode.subIdx}:${hitNode.nodeIdx}`;
+        if (e.shiftKey && hitNode.part === 'anchor') {
+          if (state.selectedNodes.has(key)) state.selectedNodes.delete(key);
+          else state.selectedNodes.add(key);
+        } else if (!state.selectedNodes.has(key)) {
+          state.selectedNodes = new Set([key]);
+        }
         state.selectedNode = { subIdx: hitNode.subIdx, nodeIdx: hitNode.nodeIdx };
-        drag = { kind: 'node-drag', ...hitNode, moved: false };
-        state.refreshUI();
-        render();
+        drag = { kind: 'node-drag', ...hitNode, lastDocX: dx, lastDocY: dy, moved: false };
+        await state.refreshUI();
+        redrawOverlays();
         return;
       }
-      // Otherwise pick a shape to enter node edit
-      const picked = state.session.pickAt(sx, sy, state.panX, state.panY, state.zoom);
-      if (picked) {
+      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      if (picked && picked !== state.nodeEditId) {
         state.selectedIds = [picked];
         state.nodeEditId = picked;
-        state.nodeSubpaths = JSON.parse(state.session.getPathNodes(picked));
         state.selectedNode = null;
-        state.refreshUI();
-        render();
+        state.selectedNodes = new Set();
+        await state.refreshUI();
+        redrawOverlays();
+      } else {
+        // Marquee multi-node selection
+        if (!e.shiftKey) state.selectedNodes = new Set();
+        drag = { kind: 'node-marquee', startX: sx, startY: sy, curX: sx, curY: sy };
+        redrawOverlays();
       }
       return;
     }
 
     // Select tool
     if (state.tool === 'select') {
+      // Check existing guides first
+      for (const g of state.guides) {
+        const dist = g.horizontal ? Math.abs(d2sY(g.y) - sy) : Math.abs(d2sX(g.x) - sx);
+        if (dist <= 6) {
+          drag = { kind: 'move-guide', guide: g };
+          redrawOverlays();
+          return;
+        }
+      }
+
       const b = getSelectionUnionBBox();
       if (b && state.selectedIds.length > 0) {
         if (state.selectMode === 'scale') {
           for (const h of getScaleHandles(b)) {
             if (Math.hypot(h.x - sx, h.y - sy) <= 7) {
-              drag = { kind: 'scale', handle: h, lastX: sx, lastY: sy, origBBox: b, moved: false };
+              drag = { kind: 'scale', handle: h, origBBox: { ...b }, curBBox: { ...b }, moved: false };
               return;
             }
           }
@@ -655,45 +1241,50 @@ export function initCanvas(actions) {
         }
       }
 
-      const picked = state.session.pickAt(sx, sy, state.panX, state.panY, state.zoom);
+      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
       if (picked) {
         const alreadySingle = state.selectedIds.length === 1 && state.selectedIds[0] === picked;
         if (e.shiftKey) {
-          if (state.selectedIds.includes(picked)) {
-            state.selectedIds = state.selectedIds.filter((x) => x !== picked);
-          } else {
-            state.selectedIds = [...state.selectedIds, picked];
-          }
+          if (state.selectedIds.includes(picked)) state.selectedIds = state.selectedIds.filter((x) => x !== picked);
+          else state.selectedIds = [...state.selectedIds, picked];
           state.selectMode = 'scale';
         } else if (!state.selectedIds.includes(picked)) {
           state.selectedIds = [picked];
           state.selectMode = 'scale';
         }
-        drag = { kind: 'move', ids: [...state.selectedIds], lastDocX: dx, lastDocY: dy, moved: false, toggleRotateOnClick: alreadySingle && !e.shiftKey };
-        state.refreshUI();
-        render();
+        drag = {
+          kind: 'move',
+          ids: [...state.selectedIds],
+          lastDocX: rawDx,
+          lastDocY: rawDy,
+          moved: false,
+          toggleRotateOnClick: alreadySingle && !e.shiftKey,
+        };
+        await state.refreshUI();
+        redrawOverlays();
       } else {
         if (!e.shiftKey) state.selectedIds = [];
         state.selectMode = 'scale';
         drag = { kind: 'marquee', startX: sx, startY: sy, curX: sx, curY: sy };
-        state.refreshUI();
-        render();
+        await state.refreshUI();
+        redrawOverlays();
       }
     }
   });
 
-  canvas.addEventListener('pointermove', (e) => {
+  canvas.addEventListener('pointermove', async (e) => {
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     cursorScreen = { x: sx, y: sy };
-    const dx = s2dX(sx), dy = s2dY(sy);
-    document.getElementById('status-cursor').textContent = `X: ${dx.toFixed(0)}  Y: ${dy.toFixed(0)}`;
+    const rawDx = s2dX(sx), rawDy = s2dY(sy);
+    document.getElementById('status-cursor').textContent = `X: ${rawDx.toFixed(0)}  Y: ${rawDy.toFixed(0)}`;
 
     if (!drag) {
       if (state.tool === 'pen' && state.penPoints.length > 0) {
-        state.penCursor = { x: snapVal(dx), y: snapVal(dy) };
-        render();
+        const sn = await smartSnap(rawDx, rawDy, []);
+        state.penCursor = { x: sn.x, y: sn.y };
+        redrawOverlays();
       } else {
         drawRulers();
       }
@@ -704,185 +1295,444 @@ export function initCanvas(actions) {
       state.panX = drag.origPanX + (sx - drag.startX);
       state.panY = drag.origPanY + (sy - drag.startY);
       render();
-    } else if (drag.kind === 'marquee') {
+    } else if (drag.kind === 'measure') {
+      measureLine.x2 = rawDx;
+      measureLine.y2 = rawDy;
+      redrawOverlays();
+    } else if (drag.kind === 'move-guide') {
+      if (drag.guide.horizontal) drag.guide.y = rawDy;
+      else drag.guide.x = rawDx;
+      redrawOverlays();
+    } else if (drag.kind === 'marquee' || drag.kind === 'node-marquee') {
       drag.curX = sx;
       drag.curY = sy;
-      render();
+      redrawOverlays();
     } else if (drag.kind === 'move') {
-      const sdx = snapVal(dx), sdy = snapVal(dy);
-      const mx = sdx - drag.lastDocX;
-      const my = sdy - drag.lastDocY;
+      const sn = await smartSnap(rawDx, rawDy, drag.ids);
+      const mx = sn.x - drag.lastDocX;
+      const my = sn.y - drag.lastDocY;
       if (Math.abs(mx) > 0.25 || Math.abs(my) > 0.25) {
-        for (const id of drag.ids) state.session.translateObjectLive(id, mx, my);
-        drag.lastDocX = sdx;
-        drag.lastDocY = sdy;
+        drag.lastDocX = sn.x;
+        drag.lastDocY = sn.y;
         drag.moved = true;
+        for (const id of drag.ids) {
+          if (state.bboxes[id]) {
+            state.bboxes[id].x += mx;
+            state.bboxes[id].y += my;
+          }
+          state.engine.call('translateObjectLive', id, mx, my);
+        }
         render();
       }
     } else if (drag.kind === 'scale') {
-      const b = getSelectionUnionBBox();
+      const b = drag.curBBox;
       if (!b) return;
       const h = drag.handle;
-      const curDocX = snapVal(dx), curDocY = snapVal(dy);
+      const sn = await smartSnap(rawDx, rawDy, state.selectedIds);
       let scaleX = 1, scaleY = 1;
-      if (h.id.includes('e')) scaleX = Math.max(0.05, (curDocX - h.ax) / Math.max(1, b.width));
-      if (h.id.includes('w')) scaleX = Math.max(0.05, (h.ax - curDocX) / Math.max(1, b.width));
-      if (h.id.includes('s')) scaleY = Math.max(0.05, (curDocY - h.ay) / Math.max(1, b.height));
-      if (h.id.includes('n')) scaleY = Math.max(0.05, (h.ay - curDocY) / Math.max(1, b.height));
+      if (h.id.includes('e')) scaleX = Math.max(0.05, (sn.x - h.ax) / Math.max(1, b.width));
+      if (h.id.includes('w')) scaleX = Math.max(0.05, (h.ax - sn.x) / Math.max(1, b.width));
+      if (h.id.includes('s')) scaleY = Math.max(0.05, (sn.y - h.ay) / Math.max(1, b.height));
+      if (h.id.includes('n')) scaleY = Math.max(0.05, (h.ay - sn.y) / Math.max(1, b.height));
       if (e.shiftKey && h.id.length === 2) {
         const u = (scaleX + scaleY) / 2;
         scaleX = scaleY = u;
       }
-      if (Math.abs(scaleX - 1) > 0.005 || Math.abs(scaleY - 1) > 0.005) {
-        for (const id of state.selectedIds) {
-          state.session.scaleObjectAbout(id, scaleX, scaleY, h.ax, h.ay, false);
-        }
+      if (Math.abs(scaleX - 1) > 0.006 || Math.abs(scaleY - 1) > 0.006) {
         drag.moved = true;
+        for (const id of state.selectedIds) {
+          state.engine.call('scaleObjectAbout', id, scaleX, scaleY, h.ax, h.ay, false);
+          if (state.bboxes[id]) {
+            const ob = state.bboxes[id];
+            ob.x = h.ax + (ob.x - h.ax) * scaleX;
+            ob.y = h.ay + (ob.y - h.ay) * scaleY;
+            ob.width *= scaleX;
+            ob.height *= scaleY;
+          }
+        }
+        b.x = h.ax + (b.x - h.ax) * scaleX;
+        b.y = h.ay + (b.y - h.ay) * scaleY;
+        b.width *= scaleX;
+        b.height *= scaleY;
         render();
       }
     } else if (drag.kind === 'rotate') {
       const ang = Math.atan2(sy - drag.cy, sx - drag.cx);
       const deg = ((ang - drag.lastAngle) * 180) / Math.PI;
-      if (Math.abs(deg) > 0.2) {
-        for (const id of state.selectedIds) state.session.rotateObjectLive(id, deg);
+      if (Math.abs(deg) > 0.25) {
         drag.lastAngle = ang;
         drag.moved = true;
+        for (const id of state.selectedIds) state.engine.call('rotateObjectLive', id, deg);
         render();
       }
     } else if (drag.kind === 'node-drag') {
-      const n = state.nodeSubpaths[drag.subIdx]?.nodes[drag.nodeIdx];
-      if (!n) return;
-      const sdx = snapVal(dx), sdy = snapVal(dy);
+      const sn = await smartSnap(rawDx, rawDy, state.nodeEditId ? [state.nodeEditId] : []);
       if (drag.part === 'anchor') {
-        const ddx = sdx - n.x, ddy = sdy - n.y;
-        n.x = sdx; n.y = sdy;
-        n.inX += ddx; n.inY += ddy;
-        n.outX += ddx; n.outY += ddy;
-      } else if (drag.part === 'in') {
-        n.inX = sdx; n.inY = sdy;
-        if (!e.shiftKey) { n.outX = 2 * n.x - sdx; n.outY = 2 * n.y - sdy; }
-      } else if (drag.part === 'out') {
-        n.outX = sdx; n.outY = sdy;
-        if (!e.shiftKey) { n.inX = 2 * n.x - sdx; n.inY = 2 * n.y - sdy; }
+        const ddx = sn.x - drag.lastDocX;
+        const ddy = sn.y - drag.lastDocY;
+        drag.lastDocX = sn.x;
+        drag.lastDocY = sn.y;
+        const keys = state.selectedNodes.size > 0 ? Array.from(state.selectedNodes) : [`${drag.subIdx}:${drag.nodeIdx}`];
+        for (const k of keys) {
+          const [si, ni] = k.split(':').map(Number);
+          const n = state.nodeSubpaths[si]?.nodes[ni];
+          if (!n) continue;
+          n.x += ddx; n.y += ddy;
+          n.inX += ddx; n.inY += ddy;
+          n.outX += ddx; n.outY += ddy;
+        }
+      } else {
+        const n = state.nodeSubpaths[drag.subIdx]?.nodes[drag.nodeIdx];
+        if (!n) return;
+        if (drag.part === 'in') {
+          n.inX = sn.x; n.inY = sn.y;
+          if (!e.shiftKey) { n.outX = 2 * n.x - sn.x; n.outY = 2 * n.y - sn.y; }
+        } else if (drag.part === 'out') {
+          n.outX = sn.x; n.outY = sn.y;
+          if (!e.shiftKey) { n.inX = 2 * n.x - sn.x; n.inY = 2 * n.y - sn.y; }
+        }
       }
-      const newId = state.session.setPathD(state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), false);
+      drag.moved = true;
+      const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), false);
       if (newId && newId !== state.nodeEditId) {
         state.nodeEditId = newId;
         state.selectedIds = [newId];
       }
+      render();
+    } else if (drag.kind === 'grad-p1' || drag.kind === 'grad-p2' || drag.kind === 'grad-center' || drag.kind === 'grad-radius' || drag.kind === 'grad-stop') {
+      const g = state.activeGradient;
+      if (!g) return;
+      if (drag.kind === 'grad-p1') { g.x1 = rawDx; g.y1 = rawDy; }
+      else if (drag.kind === 'grad-p2') { g.x2 = rawDx; g.y2 = rawDy; }
+      else if (drag.kind === 'grad-center') { g.cx = rawDx; g.cy = rawDy; }
+      else if (drag.kind === 'grad-radius') { g.r = Math.max(4, Math.hypot(rawDx - g.cx, rawDy - g.cy)); }
+      else if (drag.kind === 'grad-stop') {
+        const x1 = g.type === 'linear' ? g.x1 : g.cx;
+        const y1 = g.type === 'linear' ? g.y1 : g.cy;
+        const x2 = g.type === 'linear' ? g.x2 : g.cx + g.r;
+        const y2 = g.type === 'linear' ? g.y2 : g.cy;
+        const vx = x2 - x1, vy = y2 - y1;
+        const len2 = vx * vx + vy * vy || 1;
+        const t = Math.max(0.01, Math.min(0.99, ((rawDx - x1) * vx + (rawDy - y1) * vy) / len2));
+        g.stops[drag.stopIdx].offset = Number(t.toFixed(3));
+        g.stops.sort((a, b) => a.offset - b.offset);
+      }
       drag.moved = true;
+      await pushActiveGradient(false);
       render();
+    } else if (drag.kind === 'grad-new') {
+      drag.dx1 = rawDx;
+      drag.dy1 = rawDy;
+      drag.moved = true;
+      redrawOverlays();
     } else if (drag.kind === 'pen-handle') {
-      const sdx = snapVal(dx), sdy = snapVal(dy);
-      drag.pt.outX = sdx;
-      drag.pt.outY = sdy;
-      drag.pt.inX = 2 * drag.pt.x - sdx;
-      drag.pt.inY = 2 * drag.pt.y - sdy;
-      render();
-    } else if (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse' || drag.kind === 'draw-star') {
-      let tx = snapVal(dx), ty = snapVal(dy);
-      if (e.shiftKey && drag.kind !== 'draw-star') {
+      const sn = await smartSnap(rawDx, rawDy, []);
+      drag.pt.outX = sn.x; drag.pt.outY = sn.y;
+      drag.pt.inX = 2 * drag.pt.x - sn.x; drag.pt.inY = 2 * drag.pt.y - sn.y;
+      redrawOverlays();
+    } else if (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse' || drag.kind === 'draw-star' || drag.kind === 'draw-spiral' || drag.kind === 'draw-page') {
+      const sn = await smartSnap(rawDx, rawDy, []);
+      let tx = sn.x, ty = sn.y;
+      if (e.shiftKey && (drag.kind === 'draw-rect' || drag.kind === 'draw-ellipse')) {
         const side = Math.max(Math.abs(tx - drag.dx0), Math.abs(ty - drag.dy0));
         tx = drag.dx0 + Math.sign(tx - drag.dx0 || 1) * side;
         ty = drag.dy0 + Math.sign(ty - drag.dy0 || 1) * side;
       }
-      drag.dx1 = tx;
-      drag.dy1 = ty;
-      render();
+      drag.dx1 = tx; drag.dy1 = ty;
+      redrawOverlays();
+    } else if (drag.kind === 'resize-page') {
+      const p = state.pages.find((x) => x.id === drag.page.id);
+      if (!p) return;
+      if (drag.corner.includes('e')) p.width = Math.max(40, rawDx - p.x);
+      if (drag.corner.includes('s')) p.height = Math.max(40, rawDy - p.y);
+      if (drag.corner.includes('w')) {
+        const right = drag.page.x + drag.page.width;
+        p.x = Math.min(right - 40, rawDx);
+        p.width = right - p.x;
+      }
+      if (drag.corner.includes('n')) {
+        const bottom = drag.page.y + drag.page.height;
+        p.y = Math.min(bottom - 40, rawDy);
+        p.height = bottom - p.y;
+      }
+      drag.moved = true;
+      redrawOverlays();
+    } else if (drag.kind === 'move-page') {
+      const p = state.pages.find((x) => x.id === drag.page.id);
+      if (!p) return;
+      p.x = drag.page.x + (rawDx - drag.startDocX);
+      p.y = drag.page.y + (rawDy - drag.startDocY);
+      drag.moved = true;
+      redrawOverlays();
     } else if (drag.kind === 'pencil') {
       const last = drag.pts[drag.pts.length - 1];
-      if (Math.hypot(dx - last[0], dy - last[1]) > 2.5) {
-        drag.pts.push([dx, dy]);
-        render();
+      if (Math.hypot(rawDx - last[0], rawDy - last[1]) > 2.5) {
+        drag.pts.push([rawDx, rawDy]);
+        redrawOverlays();
+      }
+    } else if (drag.kind === 'calligraphy' || drag.kind === 'eraser') {
+      const last = drag.pts[drag.pts.length - 1];
+      const dist = Math.hypot(rawDx - last.x, rawDy - last.y);
+      if (dist > 3) {
+        const hw = drag.kind === 'eraser'
+          ? state.eraserWidth * 0.5
+          : state.calligraphyWidth * 0.5 * Math.max(0.35, Math.min(1.2, (e.pressure || 0.55) * (1.25 - Math.min(0.6, dist / 45))));
+        drag.pts.push({ x: rawDx, y: rawDy, hw });
+        redrawOverlays();
+      }
+    } else if (drag.kind === 'spray') {
+      if (!drag.busy && Math.hypot(rawDx - drag.lastX, rawDy - drag.lastY) > 22) {
+        drag.busy = true;
+        drag.lastX = rawDx;
+        drag.lastY = rawDy;
+        const srcBox = state.bboxes[drag.sourceId];
+        const nid = await state.engine.call('duplicateObject', drag.sourceId);
+        if (nid) {
+          const ang = Math.random() * Math.PI * 2;
+          const rad = Math.random() * state.sprayRadius;
+          const tx = rawDx + Math.cos(ang) * rad - (srcBox ? (srcBox.x + srcBox.width / 2 + 18) : rawDx);
+          const ty = rawDy + Math.sin(ang) * rad - (srcBox ? (srcBox.y + srcBox.height / 2 + 18) : rawDy);
+          await state.engine.call('translateObjectLive', nid, tx, ty);
+          await state.engine.call('rotateObjectLive', nid, (Math.random() - 0.5) * 70);
+          drag.count++;
+          render();
+        }
+        drag.busy = false;
       }
     }
   });
 
-  canvas.addEventListener('pointerup', () => {
+  canvas.addEventListener('pointerup', async (e) => {
     if (!drag) return;
     const finished = drag;
     drag = null;
+    state.snapIndicator = null;
 
     if (finished.kind === 'pan') {
       canvas.style.cursor = state.tool === 'pan' ? 'grab' : 'default';
+    } else if (finished.kind === 'move-guide') {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+      if ((finished.guide.horizontal && sy < 6) || (!finished.guide.horizontal && sx < 6)) {
+        await state.engine.call('deleteGuide', finished.guide.id);
+        state.recordHistory('Delete guide');
+        state.setStatus('Deleted guide.');
+      } else {
+        await state.engine.call('moveGuide', finished.guide.id, finished.guide.x, finished.guide.y);
+        state.recordHistory('Move guide');
+      }
+      await state.refreshUI();
+      redrawOverlays();
     } else if (finished.kind === 'move') {
       if (finished.moved) {
-        state.session.commitUndo('Move object');
-        state.refreshUI();
+        await state.engine.call('commitUndo', 'Move object');
+        state.recordHistory('Move object');
+        await state.refreshUI();
       } else if (finished.toggleRotateOnClick) {
         state.selectMode = state.selectMode === 'scale' ? 'rotate' : 'scale';
-        state.refreshUI();
-        render();
+        await state.refreshUI();
+        redrawOverlays();
       }
     } else if (finished.kind === 'scale' && finished.moved) {
-      state.session.commitUndo('Scale object');
-      state.refreshUI();
+      await state.engine.call('commitUndo', 'Scale object');
+      state.recordHistory('Scale object');
+      await state.refreshUI();
     } else if (finished.kind === 'rotate' && finished.moved) {
-      state.session.commitUndo('Rotate object');
-      state.refreshUI();
+      await state.engine.call('commitUndo', 'Rotate object');
+      state.recordHistory('Rotate object');
+      await state.refreshUI();
     } else if (finished.kind === 'node-drag' && finished.moved) {
-      state.session.commitUndo('Edit path nodes');
-      state.refreshUI();
+      await state.engine.call('commitUndo', 'Edit path nodes');
+      state.recordHistory('Edit path nodes');
+      await state.refreshUI();
+    } else if (finished.kind === 'node-marquee') {
+      const x0 = Math.min(finished.startX, finished.curX), x1 = Math.max(finished.startX, finished.curX);
+      const y0 = Math.min(finished.startY, finished.curY), y1 = Math.max(finished.startY, finished.curY);
+      for (let s = 0; s < state.nodeSubpaths.length; s++) {
+        const ns = state.nodeSubpaths[s].nodes;
+        for (let i = 0; i < ns.length; i++) {
+          const nx = d2sX(ns[i].x), ny = d2sY(ns[i].y);
+          if (nx >= x0 && nx <= x1 && ny >= y0 && ny <= y1) {
+            state.selectedNodes.add(`${s}:${i}`);
+            state.selectedNode = { subIdx: s, nodeIdx: i };
+          }
+        }
+      }
+      await state.refreshUI();
+      redrawOverlays();
+    } else if (finished.kind === 'grad-p1' || finished.kind === 'grad-p2' || finished.kind === 'grad-center' || finished.kind === 'grad-radius' || finished.kind === 'grad-stop') {
+      if (finished.moved) {
+        await pushActiveGradient(true);
+        state.recordHistory('Edit gradient');
+        await state.refreshUI();
+        render();
+      }
+    } else if (finished.kind === 'grad-new') {
+      if (finished.moved && Math.hypot(finished.dx1 - finished.dx0, finished.dy1 - finished.dy0) > 6) {
+        const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+        await state.engine.call('setLinearGradientStops', finished.targetId, prop, finished.dx0, finished.dy0, finished.dx1, finished.dy1, JSON.stringify(state.gradStops), true);
+        state.recordHistory('Apply linear gradient');
+        await state.refreshUI();
+        render();
+      }
     } else if (finished.kind === 'marquee') {
       const x = s2dX(Math.min(finished.startX, finished.curX));
       const y = s2dY(Math.min(finished.startY, finished.curY));
       const w = Math.abs(finished.curX - finished.startX) / state.zoom;
       const h = Math.abs(finished.curY - finished.startY) / state.zoom;
       if (w > 3 && h > 3) {
-        state.selectedIds = JSON.parse(state.session.pickInRect(x, y, w, h));
+        state.selectedIds = JSON.parse(await state.engine.call('pickInRect', x, y, w, h));
       }
-      state.refreshUI();
-      render();
+      await state.refreshUI();
+      redrawOverlays();
     } else if (finished.kind === 'draw-rect') {
-      const x = Math.min(finished.dx0, finished.dx1);
-      const y = Math.min(finished.dy0, finished.dy1);
-      const w = Math.abs(finished.dx1 - finished.dx0);
-      const h = Math.abs(finished.dy1 - finished.dy0);
+      const x = Math.min(finished.dx0, finished.dx1), y = Math.min(finished.dy0, finished.dy1);
+      const w = Math.abs(finished.dx1 - finished.dx0), h = Math.abs(finished.dy1 - finished.dy0);
       if (w > 2 && h > 2) {
-        const id = state.session.addRect(x, y, w, h, state.rectRx, state.defaultFill, state.defaultStroke);
+        const id = await state.engine.call('addRect', x, y, w, h, state.rectRx, state.defaultFill, state.defaultStroke);
         if (id) state.selectedIds = [id];
-        state.refreshUI();
+        state.recordHistory('Create rectangle');
+        await state.refreshUI();
       }
       render();
     } else if (finished.kind === 'draw-ellipse') {
-      const x = Math.min(finished.dx0, finished.dx1);
-      const y = Math.min(finished.dy0, finished.dy1);
-      const rx = Math.abs(finished.dx1 - finished.dx0) / 2;
-      const ry = Math.abs(finished.dy1 - finished.dy0) / 2;
+      const x = Math.min(finished.dx0, finished.dx1), y = Math.min(finished.dy0, finished.dy1);
+      const rx = Math.abs(finished.dx1 - finished.dx0) / 2, ry = Math.abs(finished.dy1 - finished.dy0) / 2;
       if (rx > 1.5 && ry > 1.5) {
-        const id = state.session.addEllipse(x + rx, y + ry, rx, ry, state.defaultFill, state.defaultStroke);
+        const id = await state.engine.call('addEllipse', x + rx, y + ry, rx, ry, state.defaultFill, state.defaultStroke);
         if (id) state.selectedIds = [id];
-        state.refreshUI();
+        state.recordHistory('Create ellipse');
+        await state.refreshUI();
       }
       render();
     } else if (finished.kind === 'draw-star') {
       const r = Math.hypot(finished.dx1 - finished.dx0, finished.dy1 - finished.dy0);
       if (r > 4) {
-        const id = state.session.addStar(finished.dx0, finished.dy0, r, r * state.starRatio, state.starPoints, state.defaultFill, state.defaultStroke);
+        const id = await state.engine.call('addStar', finished.dx0, finished.dy0, r, r * state.starRatio, state.starPoints, state.defaultFill, state.defaultStroke);
         if (id) state.selectedIds = [id];
-        state.refreshUI();
+        state.recordHistory('Create star');
+        await state.refreshUI();
+      }
+      render();
+    } else if (finished.kind === 'draw-spiral') {
+      const r = Math.hypot(finished.dx1 - finished.dx0, finished.dy1 - finished.dy0);
+      if (r > 6) {
+        const id = await state.engine.call('addSpiral', finished.dx0, finished.dy0, r, state.spiralTurns, state.spiralDivergence, state.defaultStroke, state.defaultStrokeW);
+        if (id) state.selectedIds = [id];
+        state.recordHistory('Create spiral');
+        await state.refreshUI();
       }
       render();
     } else if (finished.kind === 'pencil') {
       if (finished.pts.length >= 2) {
         const d = finished.pts.map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-        const id = state.session.addPath(d, 'none', state.defaultStroke, state.defaultStrokeW);
+        const id = await state.engine.call('addPath', d, 'none', state.defaultStroke, state.defaultStrokeW);
         if (id) {
-          if (state.pencilSmooth > 0) state.session.simplifyPath(id, state.pencilSmooth);
+          if (state.pencilSmooth > 0) await state.engine.call('simplifyPath', id, state.pencilSmooth);
           state.selectedIds = [id];
-          state.refreshUI();
+          state.recordHistory('Freehand stroke');
+          await state.refreshUI();
         }
       }
       render();
+    } else if (finished.kind === 'calligraphy') {
+      if (finished.pts.length >= 2) {
+        const angleRad = (state.calligraphyAngle * Math.PI) / 180;
+        const d = polylineToRibbonD(finished.pts, state.calligraphyWidth * 0.5, angleRad);
+        const id = await state.engine.call('addPath', d, state.defaultFill, 'none', 0);
+        if (id) {
+          state.selectedIds = [id];
+          state.recordHistory('Calligraphy stroke');
+          await state.refreshUI();
+        }
+      }
+      render();
+    } else if (finished.kind === 'eraser') {
+      if (finished.pts.length >= 2) {
+        const d = polylineToRibbonD(finished.pts, state.eraserWidth * 0.5, null);
+        const modified = await state.engine.call('eraseWithPath', d);
+        if (modified > 0) {
+          state.recordHistory(`Erase (${modified} shape${modified > 1 ? 's' : ''})`);
+          await state.refreshUI();
+          state.setStatus(`Erased from ${modified} overlapping shape(s).`);
+        }
+      }
+      render();
+    } else if (finished.kind === 'spray') {
+      if (finished.count > 0) {
+        await state.engine.call('commitUndo', 'Spray objects');
+        state.recordHistory(`Spray (${finished.count} copies)`);
+        await state.refreshUI();
+        state.setStatus(`Sprayed ${finished.count} copies.`);
+      }
+    } else if (finished.kind === 'draw-page') {
+      const x = Math.min(finished.dx0, finished.dx1), y = Math.min(finished.dy0, finished.dy1);
+      const w = Math.abs(finished.dx1 - finished.dx0), h = Math.abs(finished.dy1 - finished.dy0);
+      if (w > 30 && h > 30) {
+        const pid = await state.engine.call('addPage', x, y, w, h, `Page ${state.pages.length + 1}`);
+        if (pid) state.selectedPageId = pid;
+        state.recordHistory('Add page');
+        await state.refreshUI();
+        render();
+      }
+    } else if ((finished.kind === 'resize-page' || finished.kind === 'move-page') && finished.moved) {
+      const p = state.pages.find((x) => x.id === finished.page.id);
+      if (p) {
+        await state.engine.call('updatePage', p.id, p.x, p.y, p.width, p.height);
+        state.recordHistory('Update page');
+        await state.refreshUI();
+        render();
+      }
     }
   });
 
-  canvas.addEventListener('dblclick', () => {
+  canvas.addEventListener('dblclick', async (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
     if (state.tool === 'pen' && state.penPoints.length >= 2) {
-      finishPenPath(false);
+      await finishPenPath(false);
     } else if (state.tool === 'select' && state.selectedIds.length === 1) {
       const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
-      if (obj && obj.isShape) setTool('node');
+      if (obj && obj.isShape) await setTool('node');
+    } else if (state.tool === 'node' && state.nodeEditId) {
+      // Insert node on segment via de Casteljau subdivision
+      const hit = findClosestBezierSegment(sx, sy);
+      if (hit) {
+        const sub = state.nodeSubpaths[hit.subIdx];
+        const a = sub.nodes[hit.segIdx];
+        const b = sub.nodes[(hit.segIdx + 1) % sub.nodes.length];
+        const inserted = splitCubicSegment(a, b, hit.t);
+        sub.nodes.splice(hit.segIdx + 1, 0, inserted);
+        state.selectedNode = { subIdx: hit.subIdx, nodeIdx: hit.segIdx + 1 };
+        state.selectedNodes = new Set([`${hit.subIdx}:${hit.segIdx + 1}`]);
+        const newId = await state.engine.call('setPathD', state.nodeEditId, subpathsToSvgD(state.nodeSubpaths), true);
+        if (newId) { state.nodeEditId = newId; state.selectedIds = [newId]; }
+        state.recordHistory('Insert node');
+        await state.refreshUI();
+        render();
+        state.setStatus('Inserted node via de Casteljau Bezier subdivision.');
+      }
+    } else if (state.tool === 'gradient' && state.activeGradient) {
+      // Double-click along gradient line inserts a new stop
+      const g = state.activeGradient;
+      const dx = s2dX(sx), dy = s2dY(sy);
+      const x1 = g.type === 'linear' ? g.x1 : g.cx;
+      const y1 = g.type === 'linear' ? g.y1 : g.cy;
+      const x2 = g.type === 'linear' ? g.x2 : g.cx + g.r;
+      const y2 = g.type === 'linear' ? g.y2 : g.cy;
+      const vx = x2 - x1, vy = y2 - y1;
+      const len2 = vx * vx + vy * vy || 1;
+      const t = Math.max(0.05, Math.min(0.95, ((dx - x1) * vx + (dy - y1) * vy) / len2));
+      g.stops.push({ offset: Number(t.toFixed(3)), color: state.defaultFill });
+      g.stops.sort((a, b) => a.offset - b.offset);
+      state.selectedGradStop = g.stops.findIndex((s) => Math.abs(s.offset - t) < 0.01);
+      await pushActiveGradient(true);
+      state.recordHistory('Add gradient stop');
+      await state.refreshUI();
+      render();
+      state.setStatus(`Added gradient stop at ${Math.round(t * 100)}%.`);
     }
   });
 
@@ -902,13 +1752,14 @@ export function initCanvas(actions) {
   window.addEventListener('keydown', (e) => {
     if (state.tool === 'pen') {
       if (e.key === 'Enter') { e.preventDefault(); finishPenPath(false); }
-      if (e.key === 'Escape') { state.penPoints = []; state.penCursor = null; render(); }
+      if (e.key === 'Escape') { state.penPoints = []; state.penCursor = null; redrawOverlays(); }
     }
   });
 
   window.addEventListener('resize', render);
 
   state.render = render;
+  state.redrawOverlays = redrawOverlays;
   state.fitPage = fitPage;
   state.setTool = setTool;
 }

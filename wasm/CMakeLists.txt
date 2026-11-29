@@ -325,6 +325,8 @@ target_link_libraries(inkscape_core PUBLIC
 # -----------------------------------------------------------------------------
 add_executable(inkscape-core
     "${CMAKE_CURRENT_SOURCE_DIR}/src/inkscape_wasm.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wasm_lpe.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wasm_snap_trace.cpp"
 )
 
 target_link_libraries(inkscape-core PRIVATE inkscape_core)
