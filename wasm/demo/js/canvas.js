@@ -5,7 +5,7 @@ import { floodFillToMask } from './pro-tools.js';
 import { parseDxfToSvg, importPdfOrAiToSvg } from './importers.js';
 
 const TOOL_HINTS = {
-  select: 'Select (S): Click/drag to move, drag empty area for marquee, double-click Group to isolate, right-click for menu.',
+  select: 'Select (S): Click/drag to move, drag empty area for marquee, double-click Text to edit or Group to isolate, right-click for menu.',
   node: 'Node Tool (N): Drag anchors/handles, drag empty area to marquee-select multiple nodes, double-click segment to insert node.',
   shapebuilder: 'Shape Builder (Shift+B): Select 2+ overlapping shapes first. Drag across regions to merge, Alt+click/drag to delete.',
   rect: 'Rectangle (R): Drag on canvas to draw a rectangle (hold Shift for square).',
@@ -1239,18 +1239,74 @@ export function initCanvas(actions) {
     state.setStatus(`Created Bezier path #${id}`);
   }
 
+  // Helper: Find topmost visible, unlocked <text> object whose bbox contains doc point (fixes picking inside/between letters!)
+  function findTextAtDocPoint(docX, docY) {
+    const pad = 6 / Math.max(0.1, state.zoom);
+    for (let i = state.objects.length - 1; i >= 0; i--) {
+      const o = state.objects[i];
+      if (!o.isText || !o.visible || o.locked) continue;
+      const b = state.allBBoxes?.[o.id] || state.bboxes?.[o.id];
+      if (!b) continue;
+      if (docX >= b.x - pad && docX <= b.x + b.width + pad && docY >= b.y - pad && docY <= b.y + b.height + pad) {
+        return o;
+      }
+    }
+    return null;
+  }
+
+  let inlineLiveTimer = null;
+
+  async function openInlineTextEditor(opts) {
+    if (inlineTextTarget) await commitInlineText();
+    const { mode, id = null, sx, sy, x, y, initialText = '' } = opts;
+    const vw = viewportEl.clientWidth || canvas.clientWidth || 800;
+    const vh = viewportEl.clientHeight || canvas.clientHeight || 600;
+    const boxW = Math.min(280, Math.max(180, vw - 16));
+    inlineBox.style.left = `${Math.max(8, Math.min(vw - boxW - 8, sx))}px`;
+    inlineBox.style.top = `${Math.max(8, Math.min(vh - 86, sy - 18))}px`;
+    inlineBox.classList.remove('hidden');
+    inlineTextTarget = { mode, id, x, y, origText: initialText };
+    inlineInput.value = initialText;
+    // Focus inside rAF so pointerup on canvas never steals focus back!
+    requestAnimationFrame(() => {
+      inlineInput.focus();
+      if (mode === 'edit') inlineInput.select();
+    });
+  }
+  state.editTextObject = async (id) => {
+    const obj = state.objects.find((o) => o.id === id && o.isText);
+    if (!obj || !state.engine) return;
+    state.selectedIds = [id];
+    state.selectMode = 'scale';
+    const content = await state.engine.call('getTextContent', id);
+    const b = state.allBBoxes?.[id] || state.bboxes?.[id] || { x: 80, y: 100, width: 120, height: 32 };
+    await openInlineTextEditor({
+      mode: 'edit',
+      id,
+      sx: d2sX(b.x),
+      sy: d2sY(b.y + b.height + 8),
+      x: b.x,
+      y: b.y + b.height,
+      initialText: content,
+    });
+    redrawOverlays();
+  };
+
   // Multi-line Inline Text Commit
   async function commitInlineText() {
+    if (inlineLiveTimer) { clearTimeout(inlineLiveTimer); inlineLiveTimer = null; }
     if (!inlineTextTarget || !state.engine) return;
+    const target = inlineTextTarget;
+    inlineTextTarget = null;
     const text = inlineInput.value.replace(/\r/g, '');
     inlineBox.classList.add('hidden');
     if (text.trim()) {
-      if (inlineTextTarget.mode === 'edit' && inlineTextTarget.id) {
-        await state.engine.call('setTextContent', inlineTextTarget.id, text);
-        state.selectedIds = [inlineTextTarget.id];
+      if (target.mode === 'edit' && target.id) {
+        await state.engine.call('setTextContent', target.id, text);
+        state.selectedIds = [target.id];
         state.recordHistory('Edit text');
       } else {
-        const id = await state.engine.call('addText', inlineTextTarget.x, inlineTextTarget.y, text, state.textSize, state.textFont, state.defaultFill);
+        const id = await state.engine.call('addText', target.x, target.y, text, state.textSize, state.textFont, state.defaultFill);
         if (id) {
           if (state.textBold) await state.engine.call('setStyleProperty', id, 'font-weight', 'bold');
           if (state.textItalic) await state.engine.call('setStyleProperty', id, 'font-style', 'italic');
@@ -1262,15 +1318,41 @@ export function initCanvas(actions) {
         }
       }
       await state.refreshUI();
-      render();
+      render(null, 1.0);
     }
-    inlineTextTarget = null;
   }
 
-  inlineOk.addEventListener('click', commitInlineText);
-  inlineInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitInlineText(); }
-    if (e.key === 'Escape') { inlineBox.classList.add('hidden'); inlineTextTarget = null; }
+  // Prevent clicks inside inline text box from bubbling to canvas
+  inlineBox.addEventListener('pointerdown', (e) => e.stopPropagation());
+  inlineBox.addEventListener('click', (e) => e.stopPropagation());
+  inlineOk.addEventListener('click', (e) => { e.stopPropagation(); commitInlineText(); });
+  // Live on-canvas Pango preview while typing in edit mode!
+  inlineInput.addEventListener('input', () => {
+    if (!inlineTextTarget || inlineTextTarget.mode !== 'edit' || !inlineTextTarget.id || !state.engine) return;
+    const id = inlineTextTarget.id;
+    const val = inlineInput.value.replace(/\r/g, '');
+    if (inlineLiveTimer) clearTimeout(inlineLiveTimer);
+    inlineLiveTimer = setTimeout(async () => {
+      inlineLiveTimer = null;
+      if (!val.trim()) return;
+      await state.engine.call('setTextContent', id, val);
+      render(null, 0.5);
+    }, 65);
+  });
+  inlineInput.addEventListener('keydown', async (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); await commitInlineText(); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (inlineLiveTimer) { clearTimeout(inlineLiveTimer); inlineLiveTimer = null; }
+      const target = inlineTextTarget;
+      inlineTextTarget = null;
+      inlineBox.classList.add('hidden');
+      if (target && target.mode === 'edit' && target.id && target.origText !== undefined && state.engine) {
+        await state.engine.call('setTextContent', target.id, target.origText);
+        render(null, 1.0);
+      }
+    }
   });
 
   // Ruler Drag-to-Create Guides
@@ -1515,10 +1597,17 @@ export function initCanvas(actions) {
     return -1;
   }
 
+  let activePointerId = null;
   // Pointer Events (including Multi-Touch Pinch/Pan & Stylus Pressure)
   canvas.addEventListener('pointerdown', async (e) => {
     if (!state.engine || !state.engine.ready) return;
     if (e.button === 2) return; // Right-click opens context menu
+    // Commit and dismiss any active inline text edit when clicking back onto the canvas
+    if (inlineTextTarget) {
+      await commitInlineText();
+      return;
+    }
+    activePointerId = e.pointerId;
     canvas.setPointerCapture(e.pointerId);
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -1676,16 +1765,25 @@ export function initCanvas(actions) {
     }
 
     if (state.tool === 'text') {
-      const hit = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
-      const hitObj = state.objects.find((o) => o.id === hit);
-      if (hitObj && hitObj.isText) {
-        inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, sx))}px`;
-        inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, sy - 16))}px`;
-        inlineBox.classList.remove('hidden');
-        inlineTextTarget = { mode: 'edit', id: hit, x: rawDx, y: rawDy };
-        inlineInput.value = await state.engine.call('getTextContent', hit);
-        inlineInput.focus();
-        inlineInput.select();
+      // Synchronous bbox hit-test (0ms, zero async race with pointerup!) so clicking inside/between letters ALWAYS finds <text>, and fast clicks on empty space ALWAYS open the inline editor!
+      const hitObj = findTextAtDocPoint(rawDx, rawDy);
+      if (hitObj) {
+        e.preventDefault();
+        try { canvas.releasePointerCapture(e.pointerId); } catch {}
+        state.selectedIds = [hitObj.id];
+        const content = await state.engine.call('getTextContent', hitObj.id);
+        const b = state.allBBoxes?.[hitObj.id] || state.bboxes?.[hitObj.id];
+        await openInlineTextEditor({
+          mode: 'edit',
+          id: hitObj.id,
+          sx: b ? d2sX(b.x) : sx,
+          sy: b ? d2sY(b.y + b.height + 10) : sy,
+          x: rawDx,
+          y: rawDy,
+          initialText: content,
+        });
+        await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
+        redrawOverlays();
         return;
       }
       // Click opens inline text; drag creates a Flowed Text Box (SVG2 shape-inside)!
@@ -1751,7 +1849,14 @@ export function initCanvas(actions) {
     // Gradient Tool (G)
     if (state.tool === 'gradient') {
       // Click to select object or drag to create a fresh linear gradient on it
-      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      let picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      // If user clicked inside a <text> bbox that sits ABOVE what pickAt hit (e.g. clicking inside/between letters over a backdrop), prefer the text!
+      const textUnder = findTextAtDocPoint(rawDx, rawDy);
+      if (textUnder) {
+        const pickedIdx = picked ? state.objects.findIndex((o) => o.id === picked) : -1;
+        const textIdx = state.objects.findIndex((o) => o.id === textUnder.id);
+        if (textIdx > pickedIdx) picked = textUnder.id;
+      }
       if (picked) {
         state.selectedIds = [picked];
         state.rotationPivot = null;
@@ -1923,7 +2028,14 @@ export function initCanvas(actions) {
         }
       }
 
-      const picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      let picked = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      // If user clicked inside a <text> bbox that sits ABOVE what pickAt hit (e.g. clicking inside/between letters over a backdrop), prefer the text!
+      const textUnder = findTextAtDocPoint(rawDx, rawDy);
+      if (textUnder) {
+        const pickedIdx = picked ? state.objects.findIndex((o) => o.id === picked) : -1;
+        const textIdx = state.objects.findIndex((o) => o.id === textUnder.id);
+        if (textIdx > pickedIdx) picked = textUnder.id;
+      }
       if (picked) {
         const alreadySingle = state.selectedIds.length === 1 && state.selectedIds[0] === picked;
         if (e.shiftKey) {
@@ -1936,21 +2048,27 @@ export function initCanvas(actions) {
           state.selectMode = 'scale';
           state.rotationPivot = null;
         }
-        drag = {
-          kind: 'move',
-          ids: [...state.selectedIds],
-          lastDocX: rawDx,
-          lastDocY: rawDy,
-          moved: false,
-          toggleRotateOnClick: alreadySingle && !e.shiftKey,
-        };
+        if (activePointerId === e.pointerId) {
+          drag = {
+            kind: 'move',
+            ids: [...state.selectedIds],
+            lastDocX: rawDx,
+            lastDocY: rawDy,
+            moved: false,
+            toggleRotateOnClick: alreadySingle && !e.shiftKey,
+          };
+        } else if (alreadySingle && !e.shiftKey) {
+          state.selectMode = state.selectMode === 'scale' ? 'rotate' : 'scale';
+        }
         await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
         redrawOverlays();
       } else {
         if (!e.shiftKey) state.selectedIds = [];
         state.selectMode = 'scale';
         state.rotationPivot = null;
-        drag = { kind: 'marquee', startX: sx, startY: sy, curX: sx, curY: sy };
+        if (activePointerId === e.pointerId) {
+          drag = { kind: 'marquee', startX: sx, startY: sy, curX: sx, curY: sy };
+        }
         await (state.refreshSelection ? state.refreshSelection() : state.refreshUI());
         redrawOverlays();
       }
@@ -2394,6 +2512,7 @@ export function initCanvas(actions) {
   });
 
   canvas.addEventListener('pointerup', async (e) => {
+    if (activePointerId === e.pointerId) activePointerId = null;
     clearLongPress();
     if (e.pointerType === 'touch') {
       const rect = canvas.getBoundingClientRect();
@@ -2491,12 +2610,15 @@ export function initCanvas(actions) {
           state.setStatus(`Created SVG2 shape-inside Flowed Text #${id}.`);
         }
       } else {
-        inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, finished.sx0))}px`;
-        inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, finished.sy0 - 16))}px`;
-        inlineBox.classList.remove('hidden');
-        inlineTextTarget = { mode: 'new', x: finished.dx0, y: finished.dy0 };
-        inlineInput.value = '';
-        inlineInput.focus();
+        try { canvas.releasePointerCapture(e.pointerId); } catch {}
+        await openInlineTextEditor({
+          mode: 'new',
+          sx: finished.sx0,
+          sy: finished.sy0,
+          x: finished.dx0,
+          y: finished.dy0,
+          initialText: '',
+        });
       }
       return;
     }
@@ -2712,7 +2834,10 @@ export function initCanvas(actions) {
       await finishPenPath(false);
     } else if (state.tool === 'select' && state.selectedIds.length === 1) {
       const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
-      if (obj && obj.isGroup && !obj.isLayer) {
+      if (obj && obj.isText) {
+        // Authentic Inkscape UX: Double-clicking a <text> object in Select Tool opens inline text editing immediately!
+        await state.editTextObject(obj.id);
+      } else if (obj && obj.isGroup && !obj.isLayer) {
         await actions['enter-group']();
       } else if (obj && obj.isShape) {
         await setTool('node');

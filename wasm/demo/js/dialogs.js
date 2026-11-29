@@ -748,21 +748,44 @@ export function initDialogs(actions) {
       state.recordHistory('Letter spacing');
     }
   });
-  document.getElementById('btn-txt-apply').addEventListener('click', async () => {
+  let txtAreaLiveTimer = null;
+  txtArea.addEventListener('input', () => {
     if (!state.engine || !state.selectedIds.length) return;
     const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
+    if (!obj || !obj.isText) return;
+    const val = txtArea.value.replace(/\r/g, '');
+    if (txtAreaLiveTimer) clearTimeout(txtAreaLiveTimer);
+    txtAreaLiveTimer = setTimeout(async () => {
+      txtAreaLiveTimer = null;
+      if (!val.trim()) return;
+      await state.engine.call('setTextContent', obj.id, val);
+      state.render(null, 0.5);
+    }, 75);
+  });
+  document.getElementById('btn-txt-apply').addEventListener('click', async () => {
+    if (!state.engine) return;
+    if (txtAreaLiveTimer) { clearTimeout(txtAreaLiveTimer); txtAreaLiveTimer = null; }
+    const val = txtArea.value.replace(/\r/g, '');
+    const obj = state.selectedIds.length ? state.objects.find((o) => o.id === state.selectedIds[0]) : null;
     if (obj && obj.isText) {
-      await state.engine.call('setTextContent', obj.id, txtArea.value);
+      await state.engine.call('setTextContent', obj.id, val);
       state.recordHistory('Update text');
       await state.refreshUI();
-      state.render();
-    } else if (txtArea.value.trim()) {
-      const id = await state.engine.call('addText', 80, 120, txtArea.value, state.textSize, state.textFont, state.defaultFill);
+      state.render(null, 1.0);
+      state.setStatus(`Updated text #${obj.id}.`);
+    } else if (val.trim()) {
+      const id = await state.engine.call('addText', 80, 120, val, state.textSize, state.textFont, state.defaultFill);
       if (id) {
+        if (state.textBold) await state.engine.call('setStyleProperty', id, 'font-weight', 'bold');
+        if (state.textItalic) await state.engine.call('setStyleProperty', id, 'font-style', 'italic');
+        if (state.textAlign && state.textAlign !== 'start') {
+          await state.engine.call('setStyleProperty', id, 'text-anchor', state.textAlign);
+        }
         state.selectedIds = [id];
         state.recordHistory('Create text');
         await state.refreshUI();
-        state.render();
+        state.render(null, 1.0);
+        state.setStatus(`Created text #${id}.`);
       }
     }
   });
@@ -1307,6 +1330,13 @@ export async function openDialog(name, openMobileDrawer = true) {
   if (name === 'xml' && state.engine && state.engine.ready) {
     document.getElementById('xml-editor').value = await state.engine.call('exportSvg');
   }
+  if (name === 'text' && state.engine && state.engine.ready) {
+    const txtArea = document.getElementById('txt-content-area');
+    const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
+    if (txtArea && primaryObj && primaryObj.isText) {
+      txtArea.value = await state.engine.call('getTextContent', primaryObj.id);
+    }
+  }
   if (name === 'history') renderHistoryPanel();
   if (name === 'lpe') renderLpePanel();
   if (name === 'doc') renderPageList();
@@ -1744,6 +1774,11 @@ export function renderToolControls(actions) {
     addBtn('Clip', () => actions['clip-set']());
     addBtn('Mask', () => actions['mask-set']());
     addBtn('Clone', () => actions['clone-create']());
+    const primaryObj = primaryId ? state.objects.find((o) => o.id === primaryId) : null;
+    if (primaryObj && primaryObj.isText) {
+      addSep();
+      addBtn('✎ Edit Text', () => state.editTextObject && state.editTextObject(primaryObj.id), true);
+    }
   } else if (state.tool === 'node') {
     addBadge(`Node Tool (${state.selectedNodes.size} sel)`);
     addBtn('Object → Path', () => actions['obj-to-path']());
@@ -1920,6 +1955,12 @@ export function renderToolControls(actions) {
       renderToolControls(actions);
     }, state.textItalic);
     addBtn('Text on Path', () => actions['text-on-path']());
+    const selTxt = state.selectedIds[0] ? state.objects.find((o) => o.id === state.selectedIds[0] && o.isText) : null;
+    if (selTxt) {
+      addBtn('✎ Edit Text', () => state.editTextObject && state.editTextObject(selTxt.id), true);
+    } else {
+      addHint('Click canvas to type, or click existing text to edit');
+    }
   } else if (state.tool === 'shapebuilder') {
     addBadge(`Shape Builder (${state.shapeBuilderRegions.length} regions)`);
     addBtn('Fracture All', () => actions['path-fracture']());
@@ -2012,7 +2053,10 @@ export async function refreshUI(actions, hooks = _gradHooks) {
   }
   const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
   if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
-    document.getElementById('txt-content-area').value = await state.engine.call('getTextContent', primaryObj.id);
+    const txtAreaEl = document.getElementById('txt-content-area');
+    if (txtAreaEl && document.activeElement !== txtAreaEl) {
+      txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+    }
   }
 
   // Sync Layers & Objects tree
@@ -2188,7 +2232,10 @@ export async function refreshSelection(actions, hooks = _gradHooks) {
 
   const primaryObj = state.objects.find((o) => o.id === state.selectedIds[0]);
   if (primaryObj && primaryObj.isText && state.activeDialog === 'text') {
-    document.getElementById('txt-content-area').value = await state.engine.call('getTextContent', primaryObj.id);
+    const txtAreaEl = document.getElementById('txt-content-area');
+    if (txtAreaEl && document.activeElement !== txtAreaEl) {
+      txtAreaEl.value = await state.engine.call('getTextContent', primaryObj.id);
+    }
   }
 
   syncFillStrokeControls(_gradHooks);
