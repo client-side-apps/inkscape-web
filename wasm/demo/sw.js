@@ -1,5 +1,5 @@
 // Offline-first PWA Service Worker for Inkweb
-const CACHE_NAME = 'inkweb-v6';
+const CACHE_NAME = 'inkweb-v7';
 const CORE_ASSETS = [
   './',
   './index.html',

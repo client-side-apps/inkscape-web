@@ -2,7 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <title>Inkweb</title>
   <link rel="icon" href="./favicon.ico" sizes="any" />
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
@@ -190,6 +192,10 @@
         <option value="icon">Sample: UI Icon Architecture</option>
         <option value="blank">Blank 800×600</option>
       </select>
+      <button class="mobile-dock-toggle" id="btn-mobile-dock" title="Open Inspector Panels (Fill, Layers, Path FX…)">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="1.5" y="2" width="13" height="12" rx="1.8" stroke="currentColor" stroke-width="1.3"/><path d="M10 2v12" stroke="currentColor" stroke-width="1.3"/></svg>
+        <span>Panels</span>
+      </button>
     </div>
 
     <input id="file-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
@@ -409,6 +415,13 @@
           <textarea id="inline-text-input" rows="2" placeholder="Type text… (Shift+Enter: new line, Enter: commit)"></textarea>
           <button id="inline-text-ok">OK</button>
         </div>
+        <!-- Floating Mobile Quick-Action Pill (touch screens / <= 900px) -->
+        <div class="mobile-fab-bar" id="mobile-fab-bar">
+          <button data-act="undo" title="Undo (or 2-finger tap)">↶</button>
+          <button data-act="redo" title="Redo (or 3-finger tap)">↷</button>
+          <button data-act="zoom-fit" title="Fit Page">⊡</button>
+          <button id="btn-mobile-ctx" title="Selection Actions (Cut, Duplicate, Group, Delete)">⋮</button>
+        </div>
         <!-- WASM Loading Overlay -->
         <div class="loading-overlay" id="loading-overlay">
           <div class="spinner"></div>
@@ -417,11 +430,19 @@
       </div>
     </main>
 
+    <!-- Mobile Slide-Over / Bottom-Sheet Backdrop -->
+    <div class="mobile-dock-backdrop hidden" id="mobile-dock-backdrop"></div>
+
     <!-- Draggable Dock Splitter -->
     <div class="dock-splitter" id="dock-splitter" title="Drag to resize dock"></div>
 
     <!-- Right Dockable Multi-Dialog Panel (2×6 Symmetric Grid = 12 Dialogs) -->
     <aside class="dock" id="dock">
+      <div class="dock-mobile-hdr">
+        <div class="dock-mobile-pill"></div>
+        <span id="dock-mobile-title">Inspector</span>
+        <button class="dock-mobile-close" id="btn-dock-close">Done</button>
+      </div>
       <div class="dock-tabs">
         <button class="dock-tab active" data-dialog="fill">Fill</button>
         <button class="dock-tab" data-dialog="layers">Layers</button>

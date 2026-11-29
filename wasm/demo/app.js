@@ -65,9 +65,21 @@ async function boot() {
     }
 
     loadingEl.classList.add('hidden');
+
+    // On narrow phones, collapse rulers initially for maximum canvas room (still 1-tap toggleable)
+    if (window.innerWidth <= 640) {
+      state.showRulers = false;
+      document.getElementById('cmd-rulers')?.classList.remove('active');
+      document.getElementById('canvas-grid')?.classList.add('no-rulers');
+    }
+
     await state.refreshUI();
     state.fitPage();
     await state.setTool('select');
+
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => { state.fitPage(); }, 220);
+    });
 
     const roomParam = params.get('room');
     if (roomParam) {

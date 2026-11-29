@@ -22,12 +22,16 @@ html, body {
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-panel);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 12px;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -186,15 +190,18 @@ body {
 .tc-label {
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .tc-badge {
   font-size: 11px;
   font-weight: 600;
   color: #93c5fd;
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 3px;
   background: rgba(53, 132, 228, 0.16);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bar-sep {
@@ -337,6 +344,8 @@ button:disabled {
 .canvas-grid {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  width: 100%;
   display: grid;
   grid-template-columns: 20px 1fr;
   grid-template-rows: 20px 1fr;
@@ -344,8 +353,8 @@ button:disabled {
 }
 
 .canvas-grid.no-rulers {
-  grid-template-columns: 0 1fr;
-  grid-template-rows: 0 1fr;
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
 }
 
 .canvas-grid.no-rulers .ruler-corner,
@@ -408,6 +417,11 @@ button:disabled {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+}
+
+.ruler-h, .ruler-v, #hsv-wheel, .grad-pin {
+  touch-action: none;
 }
 
 /* Inline Multi-Line Text Editor Overlay */
@@ -1542,3 +1556,409 @@ button:disabled {
   font-family: var(--font-mono);
 }
 .status-op-lbl { margin-left: 3px; }
+
+/* ============================================================================
+   Mobile & Tablet Responsive Layout + Touch Screen Polish
+   ============================================================================ */
+.mobile-dock-toggle,
+.dock-mobile-hdr,
+.mobile-fab-bar {
+  display: none;
+}
+
+.mobile-dock-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(2px);
+  z-index: 150;
+}
+
+.mobile-dock-backdrop.hidden {
+  display: none;
+}
+
+/* Touch-friendly scrollbars on horizontal bars */
+.commandbar, .toolcontrols, .palette-bar, .menubar {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Coarse pointer (phones & tablets): larger interactive targets */
+@media (pointer: coarse) {
+  .grad-pin {
+    width: 18px;
+    height: 18px;
+    margin-left: -9px;
+    top: -1px;
+  }
+  .grad-ramp-wrap {
+    padding-bottom: 22px;
+  }
+  .grad-ramp-wrap .grad-preview-bar {
+    height: 28px;
+  }
+  .slider-row input[type="range"] {
+    height: 24px;
+  }
+  .dock-tab {
+    padding: 8px 2px;
+    font-size: 10.5px;
+  }
+}
+
+/* Tablet & Phone Layout (<= 900px): Slide-Over Inspector Drawer + Floating Touch Actions */
+@media (max-width: 900px) {
+  .ver-pill {
+    display: none;
+  }
+
+  .menubar {
+    height: 38px;
+    padding: 0 6px;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .menubar::-webkit-scrollbar { display: none; }
+
+  .brand-mark {
+    flex-shrink: 0;
+    padding: 0 6px 0 2px;
+    margin-right: 2px;
+  }
+
+  .menu-item {
+    flex-shrink: 0;
+  }
+
+  .menu-trigger {
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  .menu-dropdown {
+    position: fixed;
+    max-width: calc(100vw - 16px);
+    max-height: 70dvh;
+    overflow-y: auto;
+    z-index: 260;
+  }
+
+  .menu-dropdown button {
+    padding: 9px 12px;
+    font-size: 13px;
+  }
+
+  .menubar-right {
+    position: sticky;
+    right: 0;
+    background: var(--bg-chrome);
+    padding-left: 6px;
+    flex-shrink: 0;
+  }
+
+  .mobile-dock-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 5px;
+    border: 1px solid var(--accent);
+    background: rgba(53, 132, 228, 0.22);
+    color: #e0f2fe;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .mobile-dock-toggle.active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .commandbar,
+  .toolcontrols {
+    height: 36px;
+    padding: 0 6px;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+  .commandbar::-webkit-scrollbar,
+  .toolcontrols::-webkit-scrollbar { display: none; }
+
+  .icon-btn, .text-btn {
+    height: 30px;
+    font-size: 12px;
+  }
+  .icon-btn { width: 32px; }
+  .icon-btn svg { width: 17px; height: 17px; }
+  .snap-caret-btn { height: 30px; width: 18px; }
+
+  select, input[type="text"], input[type="number"] {
+    height: 28px;
+    font-size: 12.5px;
+  }
+
+  .toolbox {
+    width: 46px;
+    padding: 6px 0;
+    gap: 4px;
+  }
+  .tool-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+  }
+  .tool-btn svg { width: 20px; height: 20px; }
+
+  .dock-splitter {
+    display: none;
+  }
+
+  /* Slide-Over Right Drawer on Tablet */
+  .dock {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(370px, 92vw);
+    min-width: 0;
+    max-width: 92vw;
+    z-index: 165;
+    transform: translateX(104%);
+    transition: transform 0.22s cubic-bezier(0.2, 0.85, 0.25, 1);
+    box-shadow: -8px 0 36px rgba(0, 0, 0, 0.68);
+    border-left: 1px solid #3c3c3c;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .dock.mobile-open {
+    transform: translateX(0);
+  }
+
+  .dock-mobile-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: #282828;
+    border-bottom: 1px solid var(--border);
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .dock-mobile-hdr span {
+    font-weight: 600;
+    font-size: 13px;
+    color: #f1f5f9;
+  }
+
+  .dock-mobile-pill {
+    display: none;
+  }
+
+  .dock-mobile-close {
+    background: var(--accent);
+    border: none;
+    border-radius: 5px;
+    color: #fff;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* Floating Quick-Action Pill on Canvas Viewport */
+  .mobile-fab-bar {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    background: rgba(24, 24, 28, 0.9);
+    border: 1px solid #444;
+    border-radius: 22px;
+    padding: 3px 5px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(6px);
+    z-index: 30;
+  }
+
+  .mobile-fab-bar button {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: #f1f5f9;
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .mobile-fab-bar button:active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .palette-wrap {
+    height: 26px;
+  }
+  .palette-bar {
+    height: 26px;
+    scrollbar-width: none;
+  }
+  .palette-bar::-webkit-scrollbar { display: none; }
+  .swatch {
+    flex: 0 0 26px;
+  }
+  .swatch.none-swatch {
+    flex: 0 0 30px;
+  }
+  .palette-menu-btn {
+    width: 30px;
+    font-size: 12px;
+  }
+
+  .context-menu button {
+    padding: 9px 12px;
+    font-size: 13px;
+  }
+
+  .cmd-palette {
+    width: calc(100vw - 20px);
+  }
+  .cmd-palette-backdrop {
+    padding-top: 46px;
+  }
+  #cmd-palette-input {
+    height: 44px;
+    font-size: 14px;
+  }
+  .cmd-palette-item {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+}
+
+/* Narrow Phone Portrait Layout (<= 640px): Bottom Thumb Toolbox + Bottom-Sheet Inspector */
+@media (max-width: 640px) {
+  #sample-select {
+    display: none;
+  }
+
+  .workspace {
+    flex-direction: column-reverse;
+  }
+
+  /* Horizontal Thumb-Scrollable Bottom Tool Dock */
+  .toolbox {
+    width: 100%;
+    height: 46px;
+    flex-direction: row;
+    align-items: center;
+    padding: 0 6px;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-top: 1px solid var(--border);
+    scrollbar-width: none;
+  }
+  .toolbox::-webkit-scrollbar { display: none; }
+
+  .tool-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 7px;
+  }
+
+  .tool-sep {
+    width: 1px;
+    height: 22px;
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  /* Bottom Sheet Inspector Drawer on Phones */
+  .dock {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 70dvh;
+    border-left: none;
+    border-top: 1px solid #4a4a4a;
+    border-radius: 14px 14px 0 0;
+    transform: translateY(104%);
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.72);
+  }
+
+  .dock.mobile-open {
+    transform: translateY(0);
+  }
+
+  .dock-mobile-hdr {
+    padding: 14px 12px 8px;
+    border-radius: 14px 14px 0 0;
+  }
+
+  .dock-mobile-pill {
+    display: block;
+    position: absolute;
+    top: 5px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 38px;
+    height: 4px;
+    border-radius: 2px;
+    background: #555;
+  }
+
+  /* Compact Phone Status Bar with Safe-Area Bottom Inset */
+  .statusbar {
+    height: auto;
+    min-height: 30px;
+    padding: 3px 6px calc(3px + env(safe-area-inset-bottom));
+    gap: 4px;
+  }
+
+  .status-layer,
+  #status-stroke-w,
+  #status-opacity-num,
+  .status-op-lbl,
+  #status-cursor,
+  #status-render {
+    display: none;
+  }
+
+  .statusbar .bar-sep {
+    display: none;
+  }
+
+  .status-paint-btn {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+
+  .status-msg {
+    font-size: 11px;
+  }
+
+  .status-right select {
+    height: 24px;
+    font-size: 11px;
+  }
+
+  .mobile-fab-bar {
+    right: 8px;
+    bottom: 8px;
+  }
+}

@@ -590,33 +590,61 @@ export function initMenus(actions) {
 
   document.querySelectorAll('.menu-item').forEach((item) => {
     const trig = item.querySelector('.menu-trigger');
+    const drop = item.querySelector('.menu-dropdown');
+    const positionDrop = () => {
+      if (!drop) return;
+      if (window.innerWidth <= 900) {
+        const r = trig.getBoundingClientRect();
+        drop.style.left = `${Math.max(8, Math.min(window.innerWidth - 235, r.left))}px`;
+        drop.style.top = `${r.bottom + 2}px`;
+      } else {
+        drop.style.left = '';
+        drop.style.top = '';
+      }
+    };
     trig.addEventListener('click', (e) => {
       e.stopPropagation();
       const wasOpen = item.classList.contains('open');
       closeAllMenus();
-      if (!wasOpen) { item.classList.add('open'); openMenu = item; }
+      if (!wasOpen) {
+        positionDrop();
+        item.classList.add('open');
+        openMenu = item;
+      }
     });
     item.addEventListener('mouseenter', () => {
       if (openMenu && openMenu !== item) {
         closeAllMenus();
+        positionDrop();
         item.classList.add('open');
         openMenu = item;
       }
     });
   });
 
-  // Right-Click Context Menu on Canvas & Layers Tree
+  // Right-Click & Touch Long-Press Context Menu on Canvas & Layers Tree
+  const showContextMenuAt = (clientX, clientY) => {
+    closeAllMenus();
+    const x = Math.min(window.innerWidth - 210, clientX);
+    const y = Math.min(window.innerHeight - 360, clientY);
+    ctxMenu.style.left = `${Math.max(6, x)}px`;
+    ctxMenu.style.top = `${Math.max(6, y)}px`;
+    ctxMenu.classList.remove('hidden');
+  };
+  state.showContextMenuAt = showContextMenuAt;
+
   const showContextMenu = (e) => {
     e.preventDefault();
-    closeAllMenus();
-    const x = Math.min(window.innerWidth - 210, e.clientX);
-    const y = Math.min(window.innerHeight - 360, e.clientY);
-    ctxMenu.style.left = `${Math.max(4, x)}px`;
-    ctxMenu.style.top = `${Math.max(4, y)}px`;
-    ctxMenu.classList.remove('hidden');
+    showContextMenuAt(e.clientX, e.clientY);
   };
   document.getElementById('inkscape-canvas').addEventListener('contextmenu', showContextMenu);
   document.getElementById('obj-list').addEventListener('contextmenu', showContextMenu);
+
+  document.getElementById('btn-mobile-ctx')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    showContextMenuAt(r.right - 200, Math.max(44, r.top - 340));
+  });
 
   document.addEventListener('click', closeAllMenus);
 

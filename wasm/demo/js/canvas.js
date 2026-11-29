@@ -72,6 +72,19 @@ export function initCanvas(actions) {
   let snapReqSeq = 0;
   const activeTouches = new Map();
   let pinchState = null;
+  let multiTouchPeak = 0;
+  let multiTouchMoved = false;
+  let multiTouchStartTs = 0;
+  let blockUntilTouchesClear = false;
+  let longPressTimer = null;
+  let longPressOrigin = null;
+  let lastTouchTap = { ts: 0, x: 0, y: 0 };
+
+  const hitTol = (e, mouseTol) => (e && e.pointerType === 'touch' ? Math.max(22, mouseTol * 2) : mouseTol);
+  const clearLongPress = () => {
+    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    longPressOrigin = null;
+  };
 
   const s2dX = (sx) => (sx - state.panX) / state.zoom;
   const s2dY = (sy) => (sy - state.panY) / state.zoom;
@@ -1256,8 +1269,7 @@ export function initCanvas(actions) {
   });
 
   // Node hit-testing helper
-  function hitTestNodeOrHandle(sx, sy) {
-    const tol = 8;
+  function hitTestNodeOrHandle(sx, sy, tol = 8) {
     if (state.showNodeHandles) {
       for (let s = 0; s < state.nodeSubpaths.length; s++) {
         const ns = state.nodeSubpaths[s].nodes;
@@ -1284,7 +1296,7 @@ export function initCanvas(actions) {
     return null;
   }
 
-  function findClosestBezierSegment(sx, sy) {
+  function findClosestBezierSegment(sx, sy, maxDist = 10) {
     let best = null;
     for (let s = 0; s < state.nodeSubpaths.length; s++) {
       const sub = state.nodeSubpaths[s];
@@ -1301,7 +1313,7 @@ export function initCanvas(actions) {
           const t = step / 20;
           const pt = cubicAt(p0, p1, p2, p3, t);
           const dist = Math.hypot(pt.x - sx, pt.y - sy);
-          if (dist < 10 && (!best || dist < best.dist)) {
+          if (dist < maxDist && (!best || dist < best.dist)) {
             best = { subIdx: s, segIdx: i, t, dist };
           }
         }
@@ -1323,16 +1335,16 @@ export function initCanvas(actions) {
     }
   }
 
-  function hitTestDirectGradientHandle(sx, sy) {
+  function hitTestDirectGradientHandle(sx, sy, tol = 10) {
     if (!showDirectGradientHandles() || !state.activeGradient) return null;
     const gh = getGradHandleCoords(state.activeGradient);
     if (!gh) return null;
-    if (gh.type === 'radial' && gh.prY && Math.hypot(gh.prY.x - sx, gh.prY.y - sy) <= 10) {
+    if (gh.type === 'radial' && gh.prY && Math.hypot(gh.prY.x - sx, gh.prY.y - sy) <= tol) {
       return { kind: 'grad-radius', stopIdx: gh.stops.length - 1 };
     }
     for (let i = gh.stops.length - 1; i >= 0; i--) {
       const st = gh.stops[i];
-      if (Math.hypot(st.sx - sx, st.sy - sy) <= 10) {
+      if (Math.hypot(st.sx - sx, st.sy - sy) <= tol) {
         if (gh.type === 'linear' && st.idx === 0) return { kind: 'grad-p1', stopIdx: 0 };
         if (gh.type === 'linear' && st.idx === gh.stops.length - 1) return { kind: 'grad-p2', stopIdx: st.idx };
         if (gh.type === 'radial' && st.idx === 0) return { kind: 'grad-center', stopIdx: 0 };
@@ -1343,10 +1355,10 @@ export function initCanvas(actions) {
     return null;
   }
 
-  function hitTestShapeHandle(sx, sy) {
+  function hitTestShapeHandle(sx, sy, tol = 10) {
     const handles = getShapeHandles();
     for (const h of handles) {
-      if (Math.hypot(h.x - sx, h.y - sy) <= 10) return h;
+      if (Math.hypot(h.x - sx, h.y - sy) <= tol) return h;
     }
     return null;
   }
@@ -1369,19 +1381,46 @@ export function initCanvas(actions) {
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
 
-    // Track touch pointers for 2-finger pinch-to-zoom & pan
+    // Track touch pointers for 2-finger pinch/pan, 2/3-finger tap Undo/Redo, and 1-finger long-press menu
     if (e.pointerType === 'touch') {
-      activeTouches.set(e.pointerId, { x: sx, y: sy });
-      if (activeTouches.size === 2) {
-        const [p1, p2] = Array.from(activeTouches.values());
-        pinchState = {
-          dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
-          midX: (p1.x + p2.x) / 2,
-          midY: (p1.y + p2.y) / 2,
-          origZoom: state.zoom,
-          origPanX: state.panX,
-          origPanY: state.panY,
-        };
+      activeTouches.set(e.pointerId, { x: sx, y: sy, startX: sx, startY: sy });
+      if (activeTouches.size === 1) {
+        multiTouchPeak = 1;
+        multiTouchMoved = false;
+        multiTouchStartTs = performance.now();
+        blockUntilTouchesClear = false;
+        // Start long-press timer for touch context menu (520ms stationary press)
+        clearLongPress();
+        longPressOrigin = { x: sx, y: sy, clientX: e.clientX, clientY: e.clientY };
+        longPressTimer = setTimeout(() => {
+          if (activeTouches.size === 1 && !multiTouchMoved && (!drag || !drag.moved)) {
+            drag = null;
+            blockUntilTouchesClear = true;
+            if (navigator.vibrate) navigator.vibrate(15);
+            if (typeof state.showContextMenuAt === 'function') {
+              state.showContextMenuAt(longPressOrigin.clientX, longPressOrigin.clientY);
+            }
+            redrawOverlays();
+          }
+          longPressTimer = null;
+        }, 520);
+      } else {
+        clearLongPress();
+        multiTouchPeak = Math.max(multiTouchPeak, activeTouches.size);
+        blockUntilTouchesClear = true;
+        if (activeTouches.size === 2) {
+          const [p1, p2] = Array.from(activeTouches.values());
+          pinchState = {
+            dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+            midX: (p1.x + p2.x) / 2,
+            midY: (p1.y + p2.y) / 2,
+            origZoom: state.zoom,
+            origPanX: state.panX,
+            origPanY: state.panY,
+          };
+        } else {
+          pinchState = null;
+        }
         drag = null;
         return;
       }
@@ -1542,7 +1581,7 @@ export function initCanvas(actions) {
     }
 
     // Direct On-Canvas Gradient Handle Editing (works in Gradient Tool AND directly in Select Tool when Fill & Stroke is open!)
-    const hitGrad = hitTestDirectGradientHandle(sx, sy);
+    const hitGrad = hitTestDirectGradientHandle(sx, sy, hitTol(e, 10));
     if (hitGrad) {
       state.selectedGradStop = hitGrad.stopIdx;
       drag = { kind: hitGrad.kind, stopIdx: hitGrad.stopIdx, moved: false };
@@ -1552,7 +1591,7 @@ export function initCanvas(actions) {
     }
 
     // Live Parametric Shape Handles (<rect> size & corner-rounding rx, <ellipse> rx/ry)
-    const hitShape = hitTestShapeHandle(sx, sy);
+    const hitShape = hitTestShapeHandle(sx, sy, hitTol(e, 10));
     if (hitShape && state.activeShapeParams && state.selectedIds[0]) {
       drag = {
         kind: 'shape-handle',
@@ -1629,7 +1668,7 @@ export function initCanvas(actions) {
     }
 
     if (state.tool === 'node') {
-      const hitNode = hitTestNodeOrHandle(sx, sy);
+      const hitNode = hitTestNodeOrHandle(sx, sy, hitTol(e, 8));
       if (hitNode) {
         const key = `${hitNode.subIdx}:${hitNode.nodeIdx}`;
         if (e.shiftKey && hitNode.part === 'anchor') {
@@ -1646,7 +1685,7 @@ export function initCanvas(actions) {
       }
       // Authentic Inkscape feature: Drag directly on any Bezier curve segment to bend it!
       if (state.nodeEditId && state.nodeSubpaths.length > 0 && !getShapeHandles().length) {
-        const hitSeg = findClosestBezierSegment(sx, sy);
+        const hitSeg = findClosestBezierSegment(sx, sy, hitTol(e, 10));
         if (hitSeg) {
           drag = { kind: 'bend-segment', subIdx: hitSeg.subIdx, segIdx: hitSeg.segIdx, t: hitSeg.t, lastDocX: rawDx, lastDocY: rawDy, moved: false };
           redrawOverlays();
@@ -1674,9 +1713,10 @@ export function initCanvas(actions) {
     // Select tool
     if (state.tool === 'select') {
       // Check existing guides first
+      const guideTol = hitTol(e, 6);
       for (const g of state.guides) {
         const dist = g.horizontal ? Math.abs(d2sY(g.y) - sy) : Math.abs(d2sX(g.x) - sx);
-        if (dist <= 6) {
+        if (dist <= guideTol) {
           drag = { kind: 'move-guide', guide: g };
           redrawOverlays();
           return;
@@ -1685,9 +1725,11 @@ export function initCanvas(actions) {
 
       const b = getSelectionUnionBBox();
       if (b && state.selectedIds.length > 0) {
+        const hTol = hitTol(e, 11);
+        const rTol = hitTol(e, 12);
         if (state.selectMode === 'scale') {
           for (const h of getScaleHandles(b)) {
-            if (Math.hypot(h.x - sx, h.y - sy) <= 11) {
+            if (Math.hypot(h.x - sx, h.y - sy) <= hTol) {
               drag = { kind: 'scale', handle: h, origBBox: { ...b }, curBBox: { ...b }, moved: false };
               return;
             }
@@ -1697,7 +1739,7 @@ export function initCanvas(actions) {
           const pivDoc = state.rotationPivot || { x: b.x + b.width / 2, y: b.y + b.height / 2 };
           const px = d2sX(pivDoc.x), py = d2sY(pivDoc.y);
           // 1. Draggable Rotation Center Crosshair (+): Shift+Click resets to center
-          if (Math.hypot(px - sx, py - sy) <= 11) {
+          if (Math.hypot(px - sx, py - sy) <= hTol) {
             if (e.shiftKey) {
               state.rotationPivot = null;
               state.setStatus('Reset rotation center (+) to object center.');
@@ -1709,7 +1751,7 @@ export function initCanvas(actions) {
           }
           // 2. Corner Curved Rotation Arrows
           for (const rh of rs.rot) {
-            if (Math.hypot(rh.x - sx, rh.y - sy) <= 12) {
+            if (Math.hypot(rh.x - sx, rh.y - sy) <= rTol) {
               drag = {
                 kind: 'rotate',
                 pivDoc: { ...pivDoc },
@@ -1723,7 +1765,7 @@ export function initCanvas(actions) {
           }
           // 3. Edge Skew Arrows
           for (const shH of rs.skew) {
-            if (Math.hypot(shH.x - sx, shH.y - sy) <= 12) {
+            if (Math.hypot(shH.x - sx, shH.y - sy) <= rTol) {
               drag = {
                 kind: 'skew',
                 handle: shH,
@@ -1778,11 +1820,19 @@ export function initCanvas(actions) {
     const sy = e.clientY - rect.top;
 
     if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
-      activeTouches.set(e.pointerId, { x: sx, y: sy });
+      const prev = activeTouches.get(e.pointerId);
+      if (Math.hypot(sx - prev.startX, sy - prev.startY) > 10) {
+        multiTouchMoved = true;
+        clearLongPress();
+      }
+      activeTouches.set(e.pointerId, { ...prev, x: sx, y: sy });
       if (activeTouches.size === 2 && pinchState) {
         const [p1, p2] = Array.from(activeTouches.values());
         const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
         const midX = (p1.x + p2.x) / 2, midY = (p1.y + p2.y) / 2;
+        if (Math.abs(dist - pinchState.dist) > 8 || Math.hypot(midX - pinchState.midX, midY - pinchState.midY) > 8) {
+          multiTouchMoved = true;
+        }
         const nz = Math.min(16, Math.max(0.1, pinchState.origZoom * (dist / pinchState.dist)));
         state.panX = midX - ((pinchState.midX - pinchState.origPanX) / pinchState.origZoom) * nz;
         state.panY = midY - ((pinchState.midY - pinchState.origPanY) / pinchState.origZoom) * nz;
@@ -1790,6 +1840,7 @@ export function initCanvas(actions) {
         render();
         return;
       }
+      if (blockUntilTouchesClear || activeTouches.size > 1) return;
     }
 
     cursorScreen = { x: sx, y: sy };
@@ -2181,10 +2232,69 @@ export function initCanvas(actions) {
     }
   });
 
-  canvas.addEventListener('pointerup', async (e) => {
+  canvas.addEventListener('pointercancel', (e) => {
+    clearLongPress();
     if (e.pointerType === 'touch') {
       activeTouches.delete(e.pointerId);
       if (activeTouches.size < 2) pinchState = null;
+      if (activeTouches.size === 0) {
+        multiTouchPeak = 0;
+        blockUntilTouchesClear = false;
+      }
+    }
+    drag = null;
+    state.snapIndicator = null;
+    redrawOverlays();
+  });
+
+  canvas.addEventListener('pointerup', async (e) => {
+    clearLongPress();
+    if (e.pointerType === 'touch') {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) pinchState = null;
+
+      if (activeTouches.size === 0) {
+        const dt = performance.now() - multiTouchStartTs;
+        const peak = multiTouchPeak;
+        const moved = multiTouchMoved;
+        const wasBlocked = blockUntilTouchesClear;
+        multiTouchPeak = 0;
+        blockUntilTouchesClear = false;
+
+        // 2-finger quick tap -> Undo · 3-finger quick tap -> Redo
+        if (!moved && dt < 340) {
+          if (peak === 2) {
+            await actions.undo();
+            state.setStatus('Undo (2-finger tap)');
+            return;
+          }
+          if (peak >= 3) {
+            await actions.redo();
+            state.setStatus('Redo (3-finger tap)');
+            return;
+          }
+        }
+        if (wasBlocked) {
+          drag = null;
+          return;
+        }
+        // Single-finger double-tap detection for touchscreens
+        if (peak === 1 && !moved && (!drag || !drag.moved)) {
+          const now = performance.now();
+          if (now - lastTouchTap.ts < 320 && Math.hypot(sx - lastTouchTap.x, sy - lastTouchTap.y) < 26) {
+            lastTouchTap = { ts: 0, x: 0, y: 0 };
+            drag = null;
+            await handleDoubleAction(sx, sy, true);
+            return;
+          }
+          lastTouchTap = { ts: now, x: sx, y: sy };
+        }
+      } else if (blockUntilTouchesClear) {
+        return;
+      }
     }
     if (!drag) return;
     const finished = drag;
@@ -2446,11 +2556,7 @@ export function initCanvas(actions) {
     }
   });
 
-  canvas.addEventListener('dblclick', async (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-
+  async function handleDoubleAction(sx, sy, isTouch = false) {
     if (state.tool === 'pen' && state.penPoints.length >= 2) {
       await finishPenPath(false);
     } else if (state.tool === 'select' && state.selectedIds.length === 1) {
@@ -2462,7 +2568,7 @@ export function initCanvas(actions) {
       }
     } else if (state.tool === 'node' && state.nodeEditId) {
       // Insert node on segment via de Casteljau subdivision
-      const hit = findClosestBezierSegment(sx, sy);
+      const hit = findClosestBezierSegment(sx, sy, isTouch ? 24 : 10);
       if (hit) {
         const sub = state.nodeSubpaths[hit.subIdx];
         const a = sub.nodes[hit.segIdx];
@@ -2498,6 +2604,11 @@ export function initCanvas(actions) {
       render();
       state.setStatus(`Added gradient stop at ${Math.round(t * 100)}%.`);
     }
+  }
+
+  canvas.addEventListener('dblclick', async (e) => {
+    const rect = canvas.getBoundingClientRect();
+    await handleDoubleAction(e.clientX - rect.left, e.clientY - rect.top, false);
   });
 
   canvas.addEventListener('wheel', (e) => {

@@ -74,7 +74,41 @@ const LPE_SCHEMAS = {
 };
 
 export function initDialogs(actions) {
-  // 1. Dock Tabs
+  // 1. Dock Tabs & Mobile Slide-Over / Bottom-Sheet Inspector Drawer
+  const dockEl = document.getElementById('dock');
+  const mobileDockBtn = document.getElementById('btn-mobile-dock');
+  const mobileDockBackdrop = document.getElementById('mobile-dock-backdrop');
+  const mobileDockClose = document.getElementById('btn-dock-close');
+  const mobileDockHdr = dockEl?.querySelector('.dock-mobile-hdr');
+
+  function setMobileDockOpen(open) {
+    if (!dockEl) return;
+    dockEl.classList.toggle('mobile-open', open);
+    mobileDockBackdrop?.classList.toggle('hidden', !open);
+    mobileDockBtn?.classList.toggle('active', open);
+  }
+  state.setMobileDockOpen = setMobileDockOpen;
+
+  mobileDockBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMobileDockOpen(!dockEl.classList.contains('mobile-open'));
+  });
+  mobileDockClose?.addEventListener('click', () => setMobileDockOpen(false));
+  mobileDockBackdrop?.addEventListener('click', () => setMobileDockOpen(false));
+
+  // Swipe-down on bottom-sheet header to close drawer on phones
+  if (mobileDockHdr) {
+    let sheetStartY = 0;
+    mobileDockHdr.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      sheetStartY = e.clientY;
+    });
+    mobileDockHdr.addEventListener('pointerup', (e) => {
+      if (sheetStartY && e.clientY - sheetStartY > 45) setMobileDockOpen(false);
+      sheetStartY = 0;
+    });
+  }
+
   document.querySelectorAll('.dock-tab').forEach((btn) => {
     btn.addEventListener('click', () => openDialog(btn.dataset.dialog));
   });
@@ -1255,10 +1289,20 @@ export function initDialogs(actions) {
   state.setStatus = (msg) => { document.getElementById('status-msg').textContent = msg; };
 }
 
-export async function openDialog(name) {
+export async function openDialog(name, openMobileDrawer = true) {
   state.activeDialog = name;
-  document.querySelectorAll('.dock-tab').forEach((b) => b.classList.toggle('active', b.dataset.dialog === name));
+  let tabLabel = name;
+  document.querySelectorAll('.dock-tab').forEach((b) => {
+    const isAct = b.dataset.dialog === name;
+    b.classList.toggle('active', isAct);
+    if (isAct) tabLabel = b.textContent.trim();
+  });
   document.querySelectorAll('.dock-pane').forEach((p) => p.classList.toggle('active', p.id === `dlg-${name}`));
+  const titleEl = document.getElementById('dock-mobile-title');
+  if (titleEl) titleEl.textContent = tabLabel;
+  if (openMobileDrawer && window.innerWidth <= 900 && typeof state.setMobileDockOpen === 'function') {
+    state.setMobileDockOpen(true);
+  }
   if (name === 'xml' && state.engine && state.engine.ready) {
     document.getElementById('xml-editor').value = await state.engine.call('exportSvg');
   }
