@@ -316,6 +316,85 @@ Geom::PathVector eval_simplify(Geom::PathVector const &in, double threshold)
     return sp_svg_read_pathv(p->svg_dump_path().c_str());
 }
 
+// Effect 7: Pattern Along Path (repeats geometric motifs tangent-aligned along skeleton)
+Geom::PathVector eval_pattern_along_path(Geom::PathVector const &in, int copies, double width, std::string const &motif)
+{
+    copies = std::clamp(copies, 3, 60);
+    width = std::clamp(width, 2.0, 60.0);
+    Geom::PathVector out;
+    for (auto const &sub : in) {
+        size_t nSeg = sub.size();
+        if (nSeg == 0) continue;
+        for (int i = 0; i < copies; ++i) {
+            double u = (static_cast<double>(i) + 0.5) / static_cast<double>(copies);
+            double segPos = u * static_cast<double>(nSeg);
+            size_t si = std::min(nSeg - 1, static_cast<size_t>(std::floor(segPos)));
+            double lt = std::clamp(segPos - static_cast<double>(si), 0.0, 1.0);
+            auto const &c = sub[si];
+            Geom::Point pt = c.pointAt(lt);
+            Geom::Point tan = c.unitTangentAt(lt);
+            Geom::Point norm(-tan.y(), tan.x());
+
+            Geom::Path mp;
+            if (motif == "triangle") {
+                mp.start(pt + tan * (width * 0.7));
+                mp.appendNew<Geom::LineSegment>(pt - tan * (width * 0.5) + norm * (width * 0.55));
+                mp.appendNew<Geom::LineSegment>(pt - tan * (width * 0.5) - norm * (width * 0.55));
+                mp.close(true);
+            } else if (motif == "bar") {
+                mp.start(pt + tan * (width * 0.25) + norm * (width * 0.65));
+                mp.appendNew<Geom::LineSegment>(pt - tan * (width * 0.25) + norm * (width * 0.65));
+                mp.appendNew<Geom::LineSegment>(pt - tan * (width * 0.25) - norm * (width * 0.65));
+                mp.appendNew<Geom::LineSegment>(pt + tan * (width * 0.25) - norm * (width * 0.65));
+                mp.close(true);
+            } else { // diamond
+                mp.start(pt + tan * (width * 0.65));
+                mp.appendNew<Geom::LineSegment>(pt + norm * (width * 0.45));
+                mp.appendNew<Geom::LineSegment>(pt - tan * (width * 0.65));
+                mp.appendNew<Geom::LineSegment>(pt - norm * (width * 0.45));
+                mp.close(true);
+            }
+            out.push_back(std::move(mp));
+        }
+    }
+    return out.empty() ? in : out;
+}
+
+// Effect 8: Perspective / Envelope Deformation (arch + perspective taper)
+Geom::PathVector eval_envelope(Geom::PathVector const &in, double topBend, double bottomBend, double taper)
+{
+    auto box = in.boundsFast();
+    if (!box || box->width() < 1e-3 || box->height() < 1e-3) return in;
+    double x0 = box->left(), y0 = box->top(), w = box->width(), h = box->height();
+    double cx = x0 + w * 0.5;
+    auto warp = [&](Geom::Point const &p) -> Geom::Point {
+        double u = (p.x() - x0) / w;
+        double v = (p.y() - y0) / h;
+        double arch = std::sin(u * M_PI);
+        double dy = ((1.0 - v) * topBend + v * bottomBend) * arch;
+        double scaleX = 1.0 + (0.5 - v) * (taper / 100.0);
+        double nx = cx + (p.x() - cx) * scaleX;
+        return Geom::Point(nx, p.y() + dy);
+    };
+    Geom::PathVector out;
+    for (auto const &sub : in) {
+        Geom::Path np;
+        bool started = false;
+        for (auto const &c : sub) {
+            constexpr int S = 8;
+            for (int i = 0; i < S; ++i) {
+                Geom::Point dp = warp(c.pointAt(static_cast<double>(i) / S));
+                if (!started) { np.start(dp); started = true; }
+                else np.appendNew<Geom::LineSegment>(dp);
+            }
+        }
+        if (sub.closed()) np.close(true);
+        else if (started) np.appendNew<Geom::LineSegment>(warp(sub.finalPoint()));
+        out.push_back(std::move(np));
+    }
+    return out;
+}
+
 Inkscape::XML::Node *find_lpe_node(SPDocument *doc, std::string const &id)
 {
     if (!doc || !doc->getDefs()) return nullptr;
@@ -401,6 +480,16 @@ bool lpe_recompute(SPDocument *doc, SPItem *item)
         } else if (effect == "simplify") {
             double thr = attr_double(node, "threshold", 1.5);
             pv = eval_simplify(pv, thr);
+        } else if (effect == "pattern_along_path") {
+            int copies = static_cast<int>(attr_double(node, "copies", 16.0));
+            double width = attr_double(node, "width", 14.0);
+            std::string motif = attr_str(node, "motif", "diamond");
+            pv = eval_pattern_along_path(pv, copies, width, motif);
+        } else if (effect == "envelope") {
+            double tb = attr_double(node, "top_bend", -28.0);
+            double bb = attr_double(node, "bottom_bend", 28.0);
+            double tp = attr_double(node, "taper", 25.0);
+            pv = eval_envelope(pv, tb, bb, tp);
         }
     }
 
@@ -472,6 +561,14 @@ std::string lpe_apply(SPDocument *doc, SPItem *item, std::string const &effectTy
         lpe_repr->setAttribute("radius_offset", "0");
     } else if (effectType == "simplify") {
         lpe_repr->setAttribute("threshold", "1.5");
+    } else if (effectType == "pattern_along_path") {
+        lpe_repr->setAttribute("copies", "16");
+        lpe_repr->setAttribute("width", "14");
+        lpe_repr->setAttribute("motif", "diamond");
+    } else if (effectType == "envelope") {
+        lpe_repr->setAttribute("top_bend", "-28");
+        lpe_repr->setAttribute("bottom_bend", "28");
+        lpe_repr->setAttribute("taper", "25");
     }
 
     // Apply caller overrides

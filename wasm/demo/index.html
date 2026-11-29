@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Inkscape web</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <meta name="theme-color" content="#242424" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -22,8 +25,10 @@
       <button class="menu-trigger">File</button>
       <div class="menu-dropdown">
         <button data-act="new-doc">New Blank 800×600 <kbd>Ctrl+N</kbd></button>
-        <button data-act="open-svg">Open SVG… <kbd>Ctrl+O</kbd></button>
-        <button data-act="import-image">Import Image (PNG/JPG)…</button>
+        <button data-act="open-svg">Open SVG (Disk / File)… <kbd>Ctrl+O</kbd></button>
+        <button data-act="import-image">Import Raster Image…</button>
+        <button data-act="import-pdf">Import PDF / Illustrator (.pdf, .ai)…</button>
+        <button data-act="import-dxf">Import AutoCAD DXF (.dxf)…</button>
         <div class="menu-sep"></div>
         <div class="menu-label">Samples</div>
         <button data-act="sample-showcase">Vector Showcase</button>
@@ -31,9 +36,12 @@
         <button data-act="sample-icon">UI Icon Architecture</button>
         <div class="menu-sep"></div>
         <button data-act="export-svg">Save SVG… <kbd>Ctrl+S</kbd></button>
+        <button data-act="export-plain-svg">Export Plain SVG (Minified)…</button>
         <button data-act="export-png-96">Export PNG (96 DPI)…</button>
-        <button data-act="export-png-300">Export PNG (300 DPI)…</button>
+        <button data-act="export-sel-png">Export Selection PNG…</button>
         <button data-act="export-pdf">Export Multi-Page PDF…</button>
+        <button data-act="export-eps">Export Vector EPS (Cairo)…</button>
+        <button data-act="export-dxf">Export AutoCAD DXF…</button>
         <div class="menu-sep"></div>
         <button data-act="upload-font">Load Custom Font (.ttf / .otf)…</button>
       </div>
@@ -56,7 +64,7 @@
         <button data-act="delete">Delete <kbd>Del</kbd></button>
         <div class="menu-sep"></div>
         <button data-act="select-all">Select All <kbd>Ctrl+A</kbd></button>
-        <button data-act="deselect">Deselect <kbd>Esc</kbd></button>
+        <button data-act="deselect">Deselect / Exit Group <kbd>Esc</kbd></button>
         <div class="menu-sep"></div>
         <button data-act="clear-autosave">Clear IndexedDB Autosave</button>
       </div>
@@ -77,6 +85,7 @@
         <button data-act="render-3">Visible Hairlines</button>
         <button data-act="render-4">Outline Overlay</button>
         <div class="menu-sep"></div>
+        <button data-act="toggle-cmyk">Toggle CMYK Soft-Proof (lcms2)</button>
         <button data-act="toggle-grayscale">Toggle Grayscale</button>
         <button data-act="toggle-checker">Toggle Checkerboard</button>
         <button data-act="toggle-grid">Toggle Page Grid <kbd>#</kbd></button>
@@ -98,10 +107,13 @@
       <button class="menu-trigger">Object</button>
       <div class="menu-dropdown">
         <button data-act="open-fill">Fill and Stroke… <kbd>Ctrl+Shift+F</kbd></button>
-        <button data-act="open-align">Align and Distribute… <kbd>Ctrl+Shift+A</kbd></button>
+        <button data-act="open-transform">Transform, Clones &amp; Align… <kbd>Ctrl+Shift+M</kbd></button>
+        <button data-act="open-symbols">Symbols Library…</button>
         <div class="menu-sep"></div>
         <button data-act="group">Group <kbd>Ctrl+G</kbd></button>
         <button data-act="ungroup">Ungroup <kbd>Ctrl+Shift+G</kbd></button>
+        <button data-act="enter-group">Enter Group (Isolate)</button>
+        <button data-act="exit-group">Exit Group <kbd>Esc</kbd></button>
         <div class="menu-sep"></div>
         <button data-act="clip-set">Clip → Set (2 selected)</button>
         <button data-act="clip-release">Clip → Release</button>
@@ -110,6 +122,7 @@
         <div class="menu-sep"></div>
         <button data-act="clone-create">Create Clone (&lt;use&gt;) <kbd>Alt+D</kbd></button>
         <button data-act="clone-unlink">Unlink Clone <kbd>Shift+Alt+D</kbd></button>
+        <button data-act="obj-to-pattern">Objects to Pattern</button>
         <div class="menu-sep"></div>
         <button data-act="raise-top">Raise to Top <kbd>Home</kbd></button>
         <button data-act="raise">Raise <kbd>PgUp</kbd></button>
@@ -136,6 +149,8 @@
         <button data-act="bool-inters">Intersection <kbd>Ctrl+*</kbd></button>
         <button data-act="bool-excl">Exclusion <kbd>Ctrl+^</kbd></button>
         <button data-act="bool-div">Division <kbd>Ctrl+/</kbd></button>
+        <button data-act="path-fracture">Fracture (Split All Overlaps)</button>
+        <button data-act="path-flatten">Flatten (Z-Order Cut)</button>
         <div class="menu-sep"></div>
         <button data-act="path-inset">Inset (−6 px) <kbd>Ctrl+(</kbd></button>
         <button data-act="path-outset">Outset (+6 px) <kbd>Ctrl+)</kbd></button>
@@ -153,21 +168,18 @@
         <div class="menu-sep"></div>
         <button data-act="text-on-path">Put on Path (Text + Path)</button>
         <button data-act="text-remove-path">Remove from Path</button>
+        <button data-act="text-flow-shape">Flow into Frame / Shape</button>
       </div>
     </div>
 
-    <div class="menu-item" data-menu="dialogs">
-      <button class="menu-trigger">Dialogs</button>
+    <div class="menu-item" data-menu="extensions">
+      <button class="menu-trigger">Extensions</button>
       <div class="menu-dropdown">
-        <button data-act="open-fill">Fill &amp; Stroke</button>
-        <button data-act="open-layers">Layers &amp; Objects</button>
-        <button data-act="open-lpe">Path Effects (LPE)</button>
-        <button data-act="open-trace">Trace Bitmap (Potrace)</button>
-        <button data-act="open-text">Text &amp; Fonts</button>
-        <button data-act="open-align">Align &amp; Snapping</button>
-        <button data-act="open-history">Undo History &amp; Autosave</button>
-        <button data-act="open-doc">Pages &amp; Export</button>
-        <button data-act="open-xml">XML Editor</button>
+        <button data-act="open-python">Python Extensions (Pyodide)…</button>
+        <button data-act="open-collab">Live Multiplayer Collab Room…</button>
+        <div class="menu-sep"></div>
+        <button data-act="import-pdf">Import PDF / Adobe Illustrator…</button>
+        <button data-act="import-dxf">Import AutoCAD DXF…</button>
       </div>
     </div>
 
@@ -182,6 +194,8 @@
 
     <input id="file-svg-input" type="file" accept=".svg,image/svg+xml" hidden />
     <input id="file-img-input" type="file" accept="image/*" hidden />
+    <input id="file-pdf-input" type="file" accept=".pdf,.ai,application/pdf" hidden />
+    <input id="file-dxf-input" type="file" accept=".dxf" hidden />
     <input id="file-font-input" type="file" accept=".ttf,.otf" hidden />
   </nav>
 
@@ -271,7 +285,7 @@
     <button class="icon-btn toggle-btn" id="cmd-grid" data-act="toggle-grid" title="Toggle Page Grid (#)">
       <svg viewBox="0 0 16 16"><path d="M2 5.5h12M2 10.5h12M5.5 2v12M10.5 2v12" stroke="currentColor" stroke-width="1.1"/></svg>
     </button>
-    <button class="icon-btn toggle-btn active" id="cmd-snap" data-act="toggle-snap" title="Smart Snapping: Nodes, BBox, Guides, Page (%)">
+    <button class="icon-btn toggle-btn active" id="cmd-snap" data-act="toggle-snap" title="Smart Snapping (%)">
       <svg viewBox="0 0 16 16"><path d="M4.5 3v5a3.5 3.5 0 0 0 7 0V3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M3.5 3h2.5M10 3h2.5" stroke="currentColor" stroke-width="1.6"/></svg>
     </button>
     <button class="icon-btn toggle-btn active" id="cmd-rulers" data-act="toggle-rulers" title="Show Rulers &amp; Guides (Ctrl+R)">
@@ -287,14 +301,14 @@
       <option value="3">Visible Hairlines</option>
       <option value="4">Outline Overlay</option>
     </select>
+    <button class="text-btn toggle-btn" id="cmd-cmyk" data-act="toggle-cmyk" title="CMYK Print Soft-Proofing (lcms2)">CMYK</button>
     <button class="text-btn toggle-btn" id="cmd-grayscale" data-act="toggle-grayscale" title="Grayscale Color Mode">Gray</button>
     <button class="text-btn toggle-btn" id="cmd-checker" data-act="toggle-checker" title="Checkerboard Page">Alpha</button>
 
     <div class="bar-spacer"></div>
 
-    <button class="text-btn" data-act="open-lpe" title="Live Path Effects">LPE</button>
-    <button class="text-btn" data-act="open-trace" title="Potrace Trace Bitmap">Trace</button>
-    <button class="text-btn" data-act="open-history" title="Undo History">History</button>
+    <button class="text-btn" data-act="open-python" title="Python Extensions (Pyodide)">Py</button>
+    <button class="text-btn" data-act="open-collab" id="cmd-collab" title="Live Multiplayer Collab">Collab</button>
   </div>
 
   <!-- 3. Contextual Tool Controls Bar -->
@@ -302,13 +316,16 @@
 
   <!-- 4. Main Workspace -->
   <div class="workspace">
-    <!-- Left Vertical Inkscape Toolbox (18 Tools) -->
+    <!-- Left Vertical Inkscape Toolbox (21 Tools) -->
     <aside class="toolbox" id="toolbox">
       <button class="tool-btn active" data-tool="select" title="Select and transform objects (S / F1)">
         <svg viewBox="0 0 20 20"><path d="M4.5 2.5l11 8.5-4.7 1.1 2.4 4.9-2 .9-2.4-4.9-4.3 3.2z" fill="currentColor"/></svg>
       </button>
       <button class="tool-btn" data-tool="node" title="Edit paths by nodes (N / F2)">
         <svg viewBox="0 0 20 20"><path d="M3 16C4 8 11 4 17 4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 10l6-5" stroke="#38bdf8" stroke-width="1.1"/><circle cx="12" cy="5" r="2" fill="#38bdf8"/><rect x="7" y="7.5" width="4.5" height="4.5" fill="#fff" stroke="#3584e4" stroke-width="1.3"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="shapebuilder" title="Shape Builder Tool (Shift+B): drag to merge, Alt+drag to delete regions">
+        <svg viewBox="0 0 20 20"><circle cx="8" cy="11" r="4.8" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="8.5" y="4.5" width="7.5" height="7.5" rx="1" fill="rgba(56,189,248,0.45)" stroke="#38bdf8" stroke-width="1.4"/></svg>
       </button>
       <div class="tool-sep"></div>
       <button class="tool-btn" data-tool="rect" title="Rectangle (R / F4)">
@@ -333,12 +350,15 @@
       <button class="tool-btn" data-tool="calligraphy" title="Calligraphy Brush (C)">
         <svg viewBox="0 0 20 20"><path d="M15.5 3.5l1 1-7.5 9.5-3.5 2 1.5-3.8z" fill="currentColor"/><path d="M3.5 16.5c2-1 4-1 5.5 0" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       </button>
-      <button class="tool-btn" data-tool="text" title="Text Tool (T / F8)">
+      <button class="tool-btn" data-tool="text" title="Text &amp; Flowed Text Box (T / F8)">
         <svg viewBox="0 0 20 20"><text x="4.5" y="15.5" font-size="15" font-weight="700" font-family="serif" fill="currentColor">A</text></svg>
       </button>
       <div class="tool-sep"></div>
       <button class="tool-btn" data-tool="gradient" title="On-Canvas Gradient Tool (G)">
         <svg viewBox="0 0 20 20"><defs><linearGradient id="tg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#ec4899"/></linearGradient></defs><rect x="3" y="3" width="14" height="14" rx="2" fill="url(#tg)" stroke="currentColor" stroke-width="1.1"/><path d="M5 5l10 10" stroke="#fff" stroke-width="1.3"/><circle cx="15" cy="15" r="2.2" fill="#fff"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="bucket" title="Paint Bucket / Flood-Fill to Vector (U)">
+        <svg viewBox="0 0 20 20"><path d="M10.5 3.5L4 10l5 5 6.5-6.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M15.5 12c0 1.4-1.1 2.5-2.2 2.5s-2.2-1.1-2.2-2.5c0-1.2 2.2-3.3 2.2-3.3s2.2 2.1 2.2 3.3z" fill="#38bdf8"/></svg>
       </button>
       <button class="tool-btn" data-tool="dropper" title="Eyedropper (D)">
         <svg viewBox="0 0 20 20"><path d="M12.5 3.5l4 4-2 2-1-1-6 6-3 1 1-3 6-6-1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
@@ -348,6 +368,9 @@
       </button>
       <button class="tool-btn" data-tool="spray" title="Spray Objects (A)">
         <svg viewBox="0 0 20 20"><rect x="4" y="8" width="6" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.5 8V6h3v2" fill="none" stroke="currentColor" stroke-width="1.2"/><circle cx="12.5" cy="5.5" r="1" fill="currentColor"/><circle cx="15.5" cy="4.5" r="1" fill="currentColor"/><circle cx="15.5" cy="7.5" r="1" fill="currentColor"/><circle cx="13" cy="8.5" r="0.9" fill="currentColor"/></svg>
+      </button>
+      <button class="tool-btn" data-tool="connector" title="Diagram Connector Tool (O): click two objects to connect">
+        <svg viewBox="0 0 20 20"><rect x="2.5" y="3" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="12.5" y="12" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M7.5 5.5H10v9h2.5" fill="none" stroke="#38bdf8" stroke-width="1.4"/></svg>
       </button>
       <div class="tool-sep"></div>
       <button class="tool-btn" data-tool="measure" title="Measure Tool (M)">
@@ -364,7 +387,7 @@
       </button>
     </aside>
 
-    <!-- Center Viewport with Live Rulers (Drag to create Guides) -->
+    <!-- Center Viewport with Live Rulers -->
     <main class="canvas-grid" id="canvas-grid">
       <div class="ruler-corner" id="ruler-corner" title="Drag from rulers to create guides">px</div>
       <canvas class="ruler-h" id="ruler-h" title="Drag down to add a horizontal guide"></canvas>
@@ -372,6 +395,11 @@
 
       <div class="viewport" id="viewport">
         <canvas id="inkscape-canvas"></canvas>
+        <!-- Group Isolation Breadcrumb Banner -->
+        <div class="group-breadcrumb hidden" id="group-breadcrumb">
+          <span id="group-breadcrumb-label">Inside Group</span>
+          <button data-act="exit-group">Exit Group (Esc)</button>
+        </div>
         <!-- Multi-Line Inline Text Editor Overlay -->
         <div class="inline-text-box hidden" id="inline-text-box">
           <textarea id="inline-text-input" rows="2" placeholder="Type text… (Shift+Enter: new line, Enter: commit)"></textarea>
@@ -380,7 +408,7 @@
         <!-- WASM Loading Overlay -->
         <div class="loading-overlay" id="loading-overlay">
           <div class="spinner"></div>
-          <div id="loading-text">Loading Inkscape WebAssembly Web Worker…</div>
+          <div id="loading-text">Loading Inkscape SIMD WebAssembly Worker…</div>
         </div>
       </div>
     </main>
@@ -388,21 +416,24 @@
     <!-- Draggable Dock Splitter -->
     <div class="dock-splitter" id="dock-splitter" title="Drag to resize dock"></div>
 
-    <!-- Right Dockable Multi-Dialog Panel -->
+    <!-- Right Dockable Multi-Dialog Panel (2×6 Symmetric Grid = 12 Dialogs) -->
     <aside class="dock" id="dock">
       <div class="dock-tabs">
-        <button class="dock-tab active" data-dialog="fill" title="Fill &amp; Stroke">Fill</button>
-        <button class="dock-tab" data-dialog="layers" title="Layers &amp; Objects">Layers</button>
-        <button class="dock-tab" data-dialog="lpe" title="Live Path Effects">Path FX</button>
-        <button class="dock-tab" data-dialog="trace" title="Potrace Trace Bitmap">Trace</button>
-        <button class="dock-tab" data-dialog="text" title="Text &amp; Fonts">Text</button>
-        <button class="dock-tab" data-dialog="align" title="Align &amp; Snapping">Align</button>
-        <button class="dock-tab" data-dialog="history" title="Undo History &amp; Autosave">History</button>
-        <button class="dock-tab" data-dialog="doc" title="Pages &amp; Export">Export</button>
-        <button class="dock-tab" data-dialog="xml" title="XML Editor">XML</button>
+        <button class="dock-tab active" data-dialog="fill">Fill</button>
+        <button class="dock-tab" data-dialog="layers">Layers</button>
+        <button class="dock-tab" data-dialog="lpe">Path FX</button>
+        <button class="dock-tab" data-dialog="trace">Trace</button>
+        <button class="dock-tab" data-dialog="text">Text</button>
+        <button class="dock-tab" data-dialog="transform">Transform</button>
+        <button class="dock-tab" data-dialog="symbols">Symbols</button>
+        <button class="dock-tab" data-dialog="python">Python</button>
+        <button class="dock-tab" data-dialog="collab">Collab</button>
+        <button class="dock-tab" data-dialog="history">History</button>
+        <button class="dock-tab" data-dialog="doc">Export</button>
+        <button class="dock-tab" data-dialog="xml">XML</button>
       </div>
 
-      <!-- Dialog 1: Fill & Stroke -->
+      <!-- Dialog 1: Fill & Stroke (HSV Wheel + Multi-Stop Gradients + SVG Patterns + Markers + Blend + Filters) -->
       <div class="dock-pane active" id="dlg-fill">
         <div class="subtabs" id="fs-subtabs">
           <button class="subtab active" data-fs="fill">Fill</button>
@@ -411,32 +442,27 @@
         </div>
 
         <div id="fs-paint-section">
-          <div class="paint-modes">
+          <div class="paint-modes paint-modes-5">
             <button class="pm-btn" data-pm="none">✕ None</button>
             <button class="pm-btn active" data-pm="flat">■ Flat</button>
-            <button class="pm-btn" data-pm="linear">▤ Linear</button>
-            <button class="pm-btn" data-pm="radial">◉ Radial</button>
+            <button class="pm-btn" data-pm="linear">▤ Lin</button>
+            <button class="pm-btn" data-pm="radial">◉ Rad</button>
+            <button class="pm-btn" data-pm="pattern">▦ Pat</button>
           </div>
 
+          <!-- Flat Color Picker (Interactive HSV Wheel + Hex + HSL Sliders) -->
           <div id="fs-flat-controls" class="section-box">
-            <div class="color-preview-row">
-              <input type="color" id="fs-color-native" value="#3584e4" />
-              <input type="text" id="fs-color-hex" value="#3584e4" maxlength="9" />
-            </div>
-            <div class="slider-row">
-              <label>H</label>
-              <input type="range" id="fs-h" min="0" max="360" value="212" class="hue-slider" />
-              <span id="fs-h-val">212°</span>
-            </div>
-            <div class="slider-row">
-              <label>S</label>
-              <input type="range" id="fs-s" min="0" max="100" value="76" />
-              <span id="fs-s-val">76%</span>
-            </div>
-            <div class="slider-row">
-              <label>L</label>
-              <input type="range" id="fs-l" min="0" max="100" value="55" />
-              <span id="fs-l-val">55%</span>
+            <div class="wheel-wrap">
+              <canvas id="hsv-wheel" width="136" height="136"></canvas>
+              <div class="wheel-side">
+                <div class="color-preview-row">
+                  <input type="color" id="fs-color-native" value="#3584e4" />
+                  <input type="text" id="fs-color-hex" value="#3584e4" maxlength="9" />
+                </div>
+                <div class="slider-row"><label>H</label><input type="range" id="fs-h" min="0" max="360" value="212" class="hue-slider" /><span id="fs-h-val">212°</span></div>
+                <div class="slider-row"><label>S</label><input type="range" id="fs-s" min="0" max="100" value="76" /><span id="fs-s-val">76%</span></div>
+                <div class="slider-row"><label>L</label><input type="range" id="fs-l" min="0" max="100" value="55" /><span id="fs-l-val">55%</span></div>
+              </div>
             </div>
           </div>
 
@@ -454,6 +480,32 @@
               <span id="fs-grad-angle-val">45°</span>
             </div>
             <button id="btn-apply-grad" class="primary full-btn">Apply Multi-Stop Gradient</button>
+          </div>
+
+          <!-- SVG Pattern Fill Editor -->
+          <div id="fs-pat-controls" class="section-box hidden">
+            <div class="row">
+              <label>Pattern</label>
+              <select id="fs-pat-type">
+                <option value="diagonal">Diagonal Stripes</option>
+                <option value="stripes">Vertical Stripes</option>
+                <option value="dots">Polka Dots</option>
+                <option value="checker">Checkerboard</option>
+                <option value="grid">Blueprint Grid</option>
+                <option value="crosshatch">Crosshatch</option>
+              </select>
+            </div>
+            <div class="row">
+              <label>FG / BG</label>
+              <input type="color" id="fs-pat-fg" value="#38bdf8" />
+              <input type="color" id="fs-pat-bg" value="#0f172a" />
+              <label style="min-width:34px;">Scale</label>
+              <input type="number" id="fs-pat-scale" min="6" max="80" value="18" style="width:48px;" />
+            </div>
+            <div class="btn-grid-2">
+              <button id="btn-apply-pat" class="primary">Apply Pattern</button>
+              <button data-act="obj-to-pattern">Object → Pattern</button>
+            </div>
           </div>
         </div>
 
@@ -490,35 +542,9 @@
             </div>
           </div>
           <h4>Stroke Markers</h4>
-          <div class="row">
-            <label>Start</label>
-            <select id="fs-marker-start">
-              <option value="none">None</option>
-              <option value="arrow">Arrow</option>
-              <option value="triangle">Triangle</option>
-              <option value="dot">Dot</option>
-              <option value="diamond">Diamond</option>
-            </select>
-          </div>
-          <div class="row">
-            <label>Mid</label>
-            <select id="fs-marker-mid">
-              <option value="none">None</option>
-              <option value="dot">Dot</option>
-              <option value="diamond">Diamond</option>
-              <option value="triangle">Triangle</option>
-            </select>
-          </div>
-          <div class="row">
-            <label>End</label>
-            <select id="fs-marker-end">
-              <option value="none">None</option>
-              <option value="arrow">Arrow</option>
-              <option value="triangle">Triangle</option>
-              <option value="dot">Dot</option>
-              <option value="diamond">Diamond</option>
-            </select>
-          </div>
+          <div class="row"><label>Start</label><select id="fs-marker-start"><option value="none">None</option><option value="arrow">Arrow</option><option value="triangle">Triangle</option><option value="dot">Dot</option><option value="diamond">Diamond</option></select></div>
+          <div class="row"><label>Mid</label><select id="fs-marker-mid"><option value="none">None</option><option value="dot">Dot</option><option value="diamond">Diamond</option><option value="triangle">Triangle</option></select></div>
+          <div class="row"><label>End</label><select id="fs-marker-end"><option value="none">None</option><option value="arrow">Arrow</option><option value="triangle">Triangle</option><option value="dot">Dot</option><option value="diamond">Diamond</option></select></div>
         </div>
 
         <!-- Blend Modes & SVG Filter Presets -->
@@ -549,16 +575,8 @@
               <option value="invert">Invert Colors</option>
             </select>
           </div>
-          <div class="slider-row">
-            <label>Amt</label>
-            <input type="range" id="fs-blur" min="0" max="24" step="0.5" value="4" />
-            <span id="fs-blur-val">4.0</span>
-          </div>
-          <div class="slider-row">
-            <label>Opac</label>
-            <input type="range" id="fs-opacity" min="0" max="100" step="1" value="100" />
-            <span id="fs-opacity-val">100%</span>
-          </div>
+          <div class="slider-row"><label>Amt</label><input type="range" id="fs-blur" min="0" max="24" step="0.5" value="4" /><span id="fs-blur-val">4.0</span></div>
+          <div class="slider-row"><label>Opac</label><input type="range" id="fs-opacity" min="0" max="100" step="1" value="100" /><span id="fs-opacity-val">100%</span></div>
         </div>
 
         <!-- Quick Livarot Path Ops -->
@@ -567,8 +585,8 @@
           <div class="btn-grid-2">
             <button data-act="bool-union" class="bool-btn" disabled>Union</button>
             <button data-act="bool-diff" class="bool-btn" disabled>Difference</button>
-            <button data-act="bool-inters" class="bool-btn" disabled>Intersection</button>
-            <button data-act="bool-excl" class="bool-btn" disabled>Exclusion</button>
+            <button data-act="path-fracture" class="bool-btn" disabled>Fracture</button>
+            <button data-act="path-flatten" class="bool-btn" disabled>Flatten</button>
             <button data-act="obj-to-path">Object → Path</button>
             <button data-act="stroke-to-path">Stroke → Path</button>
             <button data-act="path-inset">Inset (−6)</button>
@@ -589,16 +607,17 @@
         <div class="obj-tree" id="obj-list"></div>
       </div>
 
-      <!-- Dialog 3: Non-Destructive Live Path Effects (LPE) -->
+      <!-- Dialog 3: Non-Destructive Live Path Effects (9 LPEs) -->
       <div class="dock-pane" id="dlg-lpe">
         <div class="section-box">
           <h4>Add Live Path Effect</h4>
-          <p class="hint">Non-destructive path effects stored as <code>inkscape:path-effect</code> + <code>inkscape:original-d</code>.</p>
           <div class="row">
             <select id="lpe-type-select">
               <option value="fillet_chamfer">Corners (Fillet / Chamfer)</option>
               <option value="mirror_symmetry">Mirror Symmetry</option>
               <option value="offset">Live Offset (Livarot)</option>
+              <option value="pattern_along_path">Pattern Along Path</option>
+              <option value="envelope">Envelope / Perspective Warp</option>
               <option value="roughen">Roughen / Sketch</option>
               <option value="bend">Bend / Wave</option>
               <option value="copy_rotate">Copy Rotate (Kaleidoscope)</option>
@@ -613,36 +632,32 @@
         <div id="lpe-active-list" class="lpe-list"></div>
       </div>
 
-      <!-- Dialog 4: Potrace Trace Bitmap -->
+      <!-- Dialog 4: Potrace Trace Bitmap (Monochrome + Multi-Color K-Means) -->
       <div class="dock-pane" id="dlg-trace">
         <div class="section-box">
           <h4>Trace Bitmap (C++ libpotrace)</h4>
           <div class="btn-grid-2">
             <button id="btn-trace-upload" class="primary">Upload Image…</button>
-            <button id="btn-trace-sample">Load Sample Bitmap</button>
+            <button id="btn-trace-sample">Sample Multi-Color</button>
           </div>
           <input id="file-trace-input" type="file" accept="image/*" hidden />
+          <div class="row">
+            <label>Mode</label>
+            <select id="trace-mode">
+              <option value="mono">Monochrome Threshold</option>
+              <option value="multicolor">Multi-Color Layered (K-Means)</option>
+            </select>
+          </div>
           <div class="trace-preview-wrap">
-            <canvas id="trace-preview-canvas" width="240" height="160"></canvas>
+            <canvas id="trace-preview-canvas" width="240" height="150"></canvas>
           </div>
-          <div class="slider-row">
-            <label>Thresh</label>
-            <input type="range" id="trace-thresh" min="1" max="254" value="140" />
-            <span id="trace-thresh-val">140</span>
-          </div>
-          <div class="slider-row">
-            <label>Speckle</label>
-            <input type="range" id="trace-turd" min="0" max="50" value="4" />
-            <span id="trace-turd-val">4</span>
-          </div>
-          <div class="slider-row">
-            <label>Smooth</label>
-            <input type="range" id="trace-alpha" min="0" max="1.33" step="0.05" value="1.0" />
-            <span id="trace-alpha-val">1.00</span>
-          </div>
+          <div class="slider-row" id="trace-mono-row"><label>Thresh</label><input type="range" id="trace-thresh" min="1" max="254" value="140" /><span id="trace-thresh-val">140</span></div>
+          <div class="slider-row hidden" id="trace-colors-row"><label>Colors</label><input type="range" id="trace-colors" min="2" max="8" value="4" /><span id="trace-colors-val">4</span></div>
+          <div class="slider-row"><label>Speckle</label><input type="range" id="trace-turd" min="0" max="50" value="4" /><span id="trace-turd-val">4</span></div>
+          <div class="slider-row"><label>Smooth</label><input type="range" id="trace-alpha" min="0" max="1.33" step="0.05" value="1.0" /><span id="trace-alpha-val">1.00</span></div>
           <div class="row">
             <label>Fill</label>
-            <input type="color" id="trace-fill" value="#0f172a" />
+            <input type="color" id="trace-fill" value="#1d4ed8" />
             <label class="chk-lbl" style="margin-left:auto;"><input type="checkbox" id="trace-invert" /> Invert</label>
           </div>
           <div class="stack-btns">
@@ -652,14 +667,11 @@
         </div>
       </div>
 
-      <!-- Dialog 5: Text & Fonts -->
+      <!-- Dialog 5: Text & Fonts (Flowed Text + Text on Path + Google Fonts) -->
       <div class="dock-pane" id="dlg-text">
         <div class="section-box">
           <h4>Typography (Pango + HarfBuzz)</h4>
-          <div class="row">
-            <label>Font</label>
-            <select id="txt-font-select"></select>
-          </div>
+          <div class="row"><label>Font</label><select id="txt-font-select"></select></div>
           <div class="row">
             <label>Size</label>
             <input type="number" id="txt-size" min="6" max="300" value="32" />
@@ -675,76 +687,124 @@
               <button data-talign="end">Right</button>
             </div>
           </div>
-          <div class="slider-row">
-            <label>Track</label>
-            <input type="range" id="txt-letter-spacing" min="-4" max="20" step="0.5" value="0" />
-            <span id="txt-letter-spacing-val">0</span>
-          </div>
-          <textarea id="txt-content-area" rows="3" placeholder="Selected text content (multi-line supported)…"></textarea>
+          <div class="slider-row"><label>Track</label><input type="range" id="txt-letter-spacing" min="-4" max="20" step="0.5" value="0" /><span id="txt-letter-spacing-val">0</span></div>
+          <textarea id="txt-content-area" rows="3" placeholder="Text content (multi-line &amp; SVG2 flowed text supported)…"></textarea>
           <div class="btn-grid-2">
-            <button id="btn-txt-apply" class="primary">Update Text</button>
+            <button id="btn-txt-apply" class="primary">Update / Add Text</button>
+            <button id="btn-txt-flowbox">Add Flowed Box</button>
             <button data-act="text-on-path">Put on Path</button>
+            <button data-act="text-flow-shape">Flow in Shape</button>
             <button data-act="text-remove-path">Remove Path</button>
             <button data-act="upload-font">+ Local Font</button>
           </div>
         </div>
         <div class="section-box">
           <h4>Load Google Font into WASM</h4>
-          <p class="hint">Downloads real TTF binary directly into Emscripten <code>/fonts/</code> for Fontconfig + FreeType:</p>
           <div id="gfonts-list" class="btn-grid-2"></div>
         </div>
       </div>
 
-      <!-- Dialog 6: Align & Smart Snapping -->
-      <div class="dock-pane" id="dlg-align">
+      <!-- Dialog 6: Transform, Tiled Clones, Align & Smart Snapping -->
+      <div class="dock-pane" id="dlg-transform">
         <div class="section-box">
+          <h4>Numeric Transform (Ctrl+Shift+M)</h4>
+          <div class="row"><label>Move</label><input type="number" id="xf-dx" value="20" /> <input type="number" id="xf-dy" value="0" /> <button id="btn-xf-move" class="primary">Apply</button></div>
+          <div class="row"><label>Scale%</label><input type="number" id="xf-sx" value="125" /> <input type="number" id="xf-sy" value="125" /> <button id="btn-xf-scale">Apply</button></div>
+          <div class="row"><label>Rotate°</label><input type="number" id="xf-rot" value="30" /> <button id="btn-xf-rot" style="margin-left:auto;">Apply</button></div>
+          <div class="row"><label>Skew°</label><input type="number" id="xf-skx" value="15" /> <input type="number" id="xf-sky" value="0" /> <button id="btn-xf-skew">Apply</button></div>
+        </div>
+        <div class="section-box">
+          <h4>Create Tiled Clones (&lt;use&gt;)</h4>
           <div class="row">
-            <label>Relative</label>
-            <select id="align-relative">
-              <option value="selection">Selection</option>
-              <option value="page">Page</option>
+            <label>Mode</label>
+            <select id="tc-mode">
+              <option value="grid">P1 Simple Grid</option>
+              <option value="radial">Radial Mandala</option>
+              <option value="pm">PM Mirror Tiles</option>
+              <option value="p2">P2 180° Rotation</option>
+              <option value="p4">P4 90° Wallpaper</option>
+              <option value="p6">P6 Hexagonal</option>
             </select>
           </div>
-          <h4>Align</h4>
+          <div class="row"><label>R × C</label><input type="number" id="tc-rows" min="1" max="10" value="3" /> <input type="number" id="tc-cols" min="1" max="10" value="4" /></div>
+          <div class="row"><label>Shift</label><input type="number" id="tc-sx" value="12" /> <input type="number" id="tc-sy" value="12" /></div>
+          <div class="row"><label>Sc/Rot</label><input type="number" id="tc-scale" value="-4" title="Scale % step" /> <input type="number" id="tc-rot" value="12" title="Rotation deg step" /></div>
+          <button id="btn-tc-create" class="primary full-btn">Create Tiled Clones</button>
+        </div>
+        <div class="section-box">
+          <h4>Align &amp; Smart Snapping</h4>
+          <div class="row"><label>Rel to</label><select id="align-relative"><option value="selection">Selection</option><option value="page">Page</option></select></div>
           <div class="align-grid">
-            <button data-align="left"><span>Left</span></button>
-            <button data-align="center-h"><span>Center H</span></button>
-            <button data-align="right"><span>Right</span></button>
-            <button data-align="top"><span>Top</span></button>
-            <button data-align="center-v"><span>Center V</span></button>
-            <button data-align="bottom"><span>Bottom</span></button>
+            <button data-align="left">Left</button><button data-align="center-h">Center H</button><button data-align="right">Right</button>
+            <button data-align="top">Top</button><button data-align="center-v">Center V</button><button data-align="bottom">Bottom</button>
           </div>
-          <h4>Distribute (3+ selected)</h4>
           <div class="btn-grid-2">
             <button data-distribute="h">Distribute H</button>
             <button data-distribute="v">Distribute V</button>
           </div>
-        </div>
-
-        <div class="section-box">
-          <h4>Smart Snapping</h4>
-          <label class="chk-lbl"><input type="checkbox" id="snap-master" checked /> Enable Smart Snapping (%)</label>
           <div class="snap-grid">
-            <label class="chk-lbl"><input type="checkbox" id="snap-nodes" checked /> Cusp Nodes &amp; Midpoints</label>
-            <label class="chk-lbl"><input type="checkbox" id="snap-bbox" checked /> Bounding Box Corners &amp; Centers</label>
+            <label class="chk-lbl"><input type="checkbox" id="snap-master" checked /> Smart Snapping (%)</label>
+            <label class="chk-lbl"><input type="checkbox" id="snap-nodes" checked /> Nodes &amp; Midpoints</label>
+            <label class="chk-lbl"><input type="checkbox" id="snap-bbox" checked /> BBox Corners &amp; Centers</label>
             <label class="chk-lbl"><input type="checkbox" id="snap-guides" checked /> Canvas Guides</label>
             <label class="chk-lbl"><input type="checkbox" id="snap-page" checked /> Page Edges &amp; Center</label>
-            <label class="chk-lbl"><input type="checkbox" id="snap-grid" /> Page Grid</label>
-          </div>
-          <div class="row">
-            <label>Grid</label>
-            <input type="number" id="snap-grid-step" min="4" max="200" value="20" />
-            <span class="unit-lbl">px</span>
-            <button data-act="clear-guides" style="margin-left:auto;">Clear Guides</button>
+            <label class="chk-lbl"><input type="checkbox" id="snap-grid" /> Page Grid (<input type="number" id="snap-grid-step" min="4" max="200" value="20" style="width:42px;height:18px;" />px)</label>
           </div>
         </div>
       </div>
 
-      <!-- Dialog 7: Undo History & IndexedDB Autosave -->
+      <!-- Dialog 7: Symbols Library (<symbol> + <use>) -->
+      <div class="dock-pane" id="dlg-symbols">
+        <div class="section-box">
+          <h4>Symbols Library (&lt;symbol&gt;)</h4>
+          <p class="hint">Click any vector symbol to instantiate a reusable <code>&lt;use&gt;</code> symbol on canvas:</p>
+          <div id="symbols-grid" class="symbols-grid"></div>
+        </div>
+      </div>
+
+      <!-- Dialog 8: Python Extensions (Pyodide inkex Runtime) -->
+      <div class="dock-pane" id="dlg-python">
+        <div class="section-box" style="flex:1;min-height:0;">
+          <h4>Python Extensions (Pyodide CPython)</h4>
+          <div class="row">
+            <select id="py-preset-select"></select>
+          </div>
+          <textarea id="py-code-editor" spellcheck="false" rows="12"></textarea>
+          <button id="btn-py-run" class="primary full-btn">▶ Run Python Extension on SVG</button>
+          <pre id="py-output" class="py-output">Ready — Pyodide loads lazily on first Run.</pre>
+        </div>
+      </div>
+
+      <!-- Dialog 9: Real-Time Multiplayer Collaboration -->
+      <div class="dock-pane" id="dlg-collab">
+        <div class="section-box">
+          <h4>Live Collab Room (Multi-Tab + WebRTC)</h4>
+          <div class="row"><label>Name</label><input type="text" id="collab-name" value="Designer" /></div>
+          <div class="row"><label>Room</label><input type="text" id="collab-room-id" value="studio-1" /></div>
+          <div class="btn-grid-2">
+            <button id="btn-collab-join" class="primary">Join Room</button>
+            <button id="btn-collab-leave">Leave</button>
+          </div>
+          <button id="btn-collab-open-tab" class="full-btn">↗ Open Synced Peer Tab</button>
+          <div id="collab-peers-list" class="history-list" style="max-height:90px;"></div>
+        </div>
+        <div class="section-box">
+          <h4>Cross-Device WebRTC P2P Handshake</h4>
+          <p class="hint">Serverless WebRTC DataChannel: Host clicks Create Offer → Peer pastes Offer &amp; creates Answer → Host accepts Answer.</p>
+          <textarea id="rtc-signal-box" rows="3" placeholder="Paste Offer or Answer token here…"></textarea>
+          <div class="btn-grid-2">
+            <button id="btn-rtc-offer">1. Create Offer</button>
+            <button id="btn-rtc-accept-offer">2. Accept Offer</button>
+          </div>
+          <button id="btn-rtc-accept-answer" class="full-btn">3. Complete with Answer</button>
+        </div>
+      </div>
+
+      <!-- Dialog 10: Undo History & IndexedDB Autosave -->
       <div class="dock-pane" id="dlg-history">
         <div class="section-box">
           <h4>IndexedDB Autosave</h4>
-          <p class="hint" id="autosave-status">Autosave active (saves automatically on edits).</p>
+          <p class="hint" id="autosave-status">Autosave active.</p>
           <div class="btn-grid-2">
             <button id="btn-autosave-now" class="primary">Save Now</button>
             <button data-act="clear-autosave" class="danger">Clear Autosave</button>
@@ -760,7 +820,7 @@
         </div>
       </div>
 
-      <!-- Dialog 8: Pages & Export -->
+      <!-- Dialog 11: Multi-Page & Rich Export -->
       <div class="dock-pane" id="dlg-doc">
         <div class="section-box">
           <h4>Multi-Page Manager (SPPage)</h4>
@@ -773,10 +833,8 @@
         <div class="section-box">
           <h4>Document Size (px)</h4>
           <div class="row">
-            <label>W</label>
-            <input type="number" id="doc-w" min="16" max="8192" value="800" />
-            <label style="min-width:20px;">H</label>
-            <input type="number" id="doc-h" min="16" max="8192" value="540" />
+            <label>W</label><input type="number" id="doc-w" min="16" max="8192" value="800" />
+            <label style="min-width:18px;">H</label><input type="number" id="doc-h" min="16" max="8192" value="540" />
           </div>
           <div class="btn-grid-2">
             <button id="btn-doc-resize" class="primary">Apply Size</button>
@@ -786,24 +844,31 @@
           </div>
         </div>
         <div class="section-box">
-          <h4>Export</h4>
+          <h4>Export Formats</h4>
           <div class="row">
-            <label>PNG DPI</label>
+            <label>DPI</label>
             <select id="export-dpi">
               <option value="96">96 DPI (1×)</option>
               <option value="192">192 DPI (2× Retina)</option>
               <option value="300">300 DPI (Print)</option>
             </select>
           </div>
-          <div class="stack-btns">
-            <button data-act="export-svg" class="primary">Download SVG</button>
-            <button id="btn-export-png-custom">Download PNG</button>
-            <button data-act="export-pdf">Download Multi-Page PDF (Cairo)</button>
+          <div class="btn-grid-2">
+            <button data-act="export-svg" class="primary">SVG (Inkscape)</button>
+            <button data-act="export-plain-svg">Plain SVG</button>
+            <button id="btn-export-png-custom">PNG (Page)</button>
+            <button data-act="export-sel-png">PNG (Selection)</button>
+            <button id="btn-export-webp">WebP Image</button>
+            <button id="btn-export-jpeg">JPEG Image</button>
+            <button data-act="export-pdf">Multi-Page PDF</button>
+            <button data-act="export-eps">Vector EPS</button>
+            <button data-act="export-dxf">AutoCAD DXF</button>
+            <button data-act="import-pdf">Import PDF/AI</button>
           </div>
         </div>
       </div>
 
-      <!-- Dialog 9: XML Editor -->
+      <!-- Dialog 12: XML Editor -->
       <div class="dock-pane" id="dlg-xml">
         <div class="pane-toolbar">
           <button id="btn-xml-apply" class="primary" style="flex:1;">Apply XML to SPDocument</button>
@@ -814,12 +879,34 @@
     </aside>
   </div>
 
+  <!-- Right-Click Context Menu -->
+  <div class="context-menu hidden" id="context-menu">
+    <button data-act="cut">Cut <kbd>Ctrl+X</kbd></button>
+    <button data-act="copy">Copy <kbd>Ctrl+C</kbd></button>
+    <button data-act="paste">Paste <kbd>Ctrl+V</kbd></button>
+    <button data-act="paste-style">Paste Style <kbd>Ctrl+Shift+V</kbd></button>
+    <div class="menu-sep"></div>
+    <button data-act="duplicate">Duplicate <kbd>Ctrl+D</kbd></button>
+    <button data-act="clone-create">Create Clone <kbd>Alt+D</kbd></button>
+    <button data-act="group">Group <kbd>Ctrl+G</kbd></button>
+    <button data-act="ungroup">Ungroup <kbd>Ctrl+Shift+G</kbd></button>
+    <button data-act="enter-group">Enter Group (Isolate)</button>
+    <div class="menu-sep"></div>
+    <button data-act="raise">Raise <kbd>PgUp</kbd></button>
+    <button data-act="lower">Lower <kbd>PgDn</kbd></button>
+    <button data-act="obj-to-path">Object → Path</button>
+    <button data-act="clip-set">Set Clip</button>
+    <button data-act="mask-set">Set Mask</button>
+    <div class="menu-sep"></div>
+    <button data-act="delete" class="danger-item">Delete <kbd>Del</kbd></button>
+  </div>
+
   <!-- 5. Bottom Color Swatch Palette Strip -->
   <div class="palette-bar" id="palette-bar" title="Click: Set Fill · Shift+Click: Set Stroke"></div>
 
   <!-- 6. Bottom Status Bar -->
   <footer class="statusbar">
-    <div class="status-paint" id="status-paint" title="Active selection Fill &amp; Stroke">
+    <div class="status-paint" id="status-paint">
       <span>Fill</span><span class="paint-chip" id="chip-fill"></span>
       <span>Stroke</span><span class="paint-chip" id="chip-stroke"></span>
       <span id="status-opacity">O: 100%</span>
@@ -845,7 +932,7 @@
         <option value="fit">Fit</option>
       </select>
       <div class="bar-sep"></div>
-      <span class="mono" id="status-render" title="Last Web Worker C++ Cairo render time">—</span>
+      <span class="mono" id="status-render" title="Last SIMD WASM Worker render time">—</span>
     </div>
   </footer>
 

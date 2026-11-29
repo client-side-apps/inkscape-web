@@ -1,4 +1,4 @@
-// Dedicated Web Worker running inkscape-core.wasm off the main UI thread
+// Dedicated Web Worker running inkscape-core.wasm (SIMD + Dirty-Rect Partial Blit) off main thread
 import createInkscapeModule from '../inkscape-core.js';
 
 let session = null;
@@ -25,14 +25,26 @@ self.onmessage = async (ev) => {
     if (!session) throw new Error('WASM session not initialized');
 
     if (type === 'render') {
-      const [w, h, panX, panY, zoom, checkerboard] = args;
+      const [w, h, panX, panY, zoom, checkerboard, dirty] = args;
       const t0 = performance.now();
-      const view = session.renderViewport(w, h, panX, panY, zoom, checkerboard);
+      let rx = 0, ry = 0, rw = w, rh = h;
+      let view;
+      if (dirty && dirty.w > 0 && dirty.h > 0 && dirty.w * dirty.h < w * h * 0.72) {
+        rx = Math.max(0, Math.floor(dirty.x));
+        ry = Math.max(0, Math.floor(dirty.y));
+        rw = Math.min(w - rx, Math.ceil(dirty.w));
+        rh = Math.min(h - ry, Math.ceil(dirty.h));
+        view = session.renderViewportDirty(w, h, panX, panY, zoom, checkerboard, rx, ry, rw, rh);
+        // If session did a full reset (surface resized), buffer length will be full w*h*4
+        if (view.length === w * h * 4) { rx = 0; ry = 0; rw = w; rh = h; }
+      } else {
+        view = session.renderViewport(w, h, panX, panY, zoom, checkerboard);
+      }
       const dt = performance.now() - t0;
       const copy = new Uint8ClampedArray(view.length);
       copy.set(view);
       self.postMessage(
-        { id, ok: true, result: { rgba: copy.buffer, w, h, dt } },
+        { id, ok: true, result: { rgba: copy.buffer, x: rx, y: ry, w: rw, h: rh, fullW: w, fullH: h, dt, isDirty: !(rx === 0 && ry === 0 && rw === w && rh === h) } },
         [copy.buffer]
       );
       return;
@@ -71,6 +83,7 @@ self.onmessage = async (ev) => {
         objects,
         selectedIds: cleanSelected,
         activeLayer: session.getActiveLayer(),
+        activeContainer: session.getActiveContainer(),
         pages: JSON.parse(session.listPages()),
         guides: JSON.parse(session.listGuides()),
         bboxes,

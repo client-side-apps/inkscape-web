@@ -1,6 +1,8 @@
-// Classic Inkscape Menubar, Command Bar, Clipboard, Actions & Keyboard Shortcuts (Pure JS / Async Worker)
+// Classic Inkscape Menubar, Context Menu, Shortcuts, Nudging, Group Isolation & Importers/Exporters (Pure JS)
 import { state, SAMPLES, downloadBlob } from './state.js';
 import { clearAutosave } from './persistence.js';
+import { openLocalSvgWithFSA, saveLocalSvgWithFSA } from './pro-tools.js';
+import { parseDxfToSvg, exportDocumentToDxf, importPdfOrAiToSvg } from './importers.js';
 
 export function buildActions() {
   const loadSample = async (key) => {
@@ -8,6 +10,7 @@ export function buildActions() {
     if (key === 'blank') await state.engine.call('createBlankDocument', 800, 600);
     else await state.engine.call('loadSvg', SAMPLES[key] || SAMPLES.showcase);
     state.selectedIds = [];
+    state.activeContainer = '';
     state.nodeEditId = null;
     state.nodeSubpaths = [];
     state.penPoints = [];
@@ -56,7 +59,7 @@ export function buildActions() {
 
   const exportPng = async (dpi) => {
     if (!state.engine) return;
-    state.setStatus(`Rendering PNG at ${dpi} DPI in Web Worker…`);
+    state.setStatus(`Rendering PNG at ${dpi} DPI in SIMD Web Worker…`);
     const buf = await state.engine.exportBinary('exportPng', dpi);
     downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
     state.setStatus(`Exported PNG at ${dpi} DPI (${(buf.byteLength / 1024).toFixed(1)} KB).`);
@@ -99,24 +102,72 @@ export function buildActions() {
     'sample-showcase': () => loadSample('showcase'),
     'sample-booleans': () => loadSample('booleans'),
     'sample-icon': () => loadSample('icon'),
-    'open-svg': () => document.getElementById('file-svg-input').click(),
+
+    'open-svg': async () => {
+      // Try Chromium File System Access API first for direct disk read/write
+      const fsa = await openLocalSvgWithFSA();
+      if (fsa?.aborted) return;
+      if (fsa?.text && state.engine) {
+        if (await state.engine.call('loadSvg', fsa.text)) {
+          state.selectedIds = [];
+          state.recordHistory(`Open ${fsa.name}`);
+          await state.refreshUI();
+          state.fitPage();
+          state.setStatus(`Opened ${fsa.name} (Ctrl+S saves directly back to disk).`);
+        }
+        return;
+      }
+      document.getElementById('file-svg-input').click();
+    },
     'import-image': () => document.getElementById('file-img-input').click(),
+    'import-pdf': () => document.getElementById('file-pdf-input').click(),
+    'import-dxf': () => document.getElementById('file-dxf-input').click(),
     'upload-font': () => document.getElementById('file-font-input').click(),
 
     'export-svg': async () => {
       if (!state.engine) return;
       const svg = await state.engine.call('exportSvg');
-      downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), 'inkscape-drawing.svg');
-      state.setStatus('Exported SVG.');
+      const res = await saveLocalSvgWithFSA(svg, false);
+      if (res?.aborted) return;
+      state.setStatus(res?.mode === 'fsa' ? `Saved directly to ${res.name} on disk.` : 'Downloaded Inkscape SVG.');
+    },
+    'export-plain-svg': async () => {
+      if (!state.engine) return;
+      const svg = await state.engine.call('exportPlainSvg');
+      downloadBlob(new Blob([svg], { type: 'image/svg+xml' }), 'inkscape-plain.svg');
+      state.setStatus(`Exported clean Plain SVG (${(svg.length / 1024).toFixed(1)} KB, stripped inkscape:*).`);
     },
     'export-png-96': () => exportPng(96),
     'export-png-300': () => exportPng(300),
+    'export-sel-png': async () => {
+      if (!state.engine || !state.selectedIds.length) {
+        state.setStatus('Select one or more objects to export Selection PNG.');
+        return;
+      }
+      const dpi = Number(document.getElementById('export-dpi')?.value) || 96;
+      const buf = await state.engine.exportBinary('exportSelectionPng', state.selectedIds.join(','), dpi);
+      downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-selection-${dpi}dpi.png`);
+      state.setStatus(`Exported Selection PNG (${(buf.byteLength / 1024).toFixed(1)} KB).`);
+    },
     'export-pdf': async () => {
       if (!state.engine) return;
       state.setStatus('Generating Multi-Page Vector PDF via Cairo…');
       const buf = await state.engine.exportBinary('exportPdf');
       downloadBlob(new Blob([buf], { type: 'application/pdf' }), 'inkscape-drawing.pdf');
-      state.setStatus(`Exported Vector PDF (${(buf.byteLength / 1024).toFixed(1)} KB, ${state.pages.length || 1} page(s)).`);
+      state.setStatus(`Exported Multi-Page PDF (${(buf.byteLength / 1024).toFixed(1)} KB, ${state.pages.length || 1} page(s)).`);
+    },
+    'export-eps': async () => {
+      if (!state.engine) return;
+      state.setStatus('Generating Vector EPS via Cairo PostScript surface…');
+      const buf = await state.engine.exportBinary('exportEps');
+      downloadBlob(new Blob([buf], { type: 'application/postscript' }), 'inkscape-drawing.eps');
+      state.setStatus(`Exported Vector EPS (${(buf.byteLength / 1024).toFixed(1)} KB).`);
+    },
+    'export-dxf': async () => {
+      if (!state.engine) return;
+      const dxf = await exportDocumentToDxf(state.engine, state.objects, state.docHeight);
+      downloadBlob(new Blob([dxf], { type: 'application/dxf' }), 'inkscape-drawing.dxf');
+      state.setStatus(`Exported AutoCAD R12 DXF (${(dxf.length / 1024).toFixed(1)} KB).`);
     },
 
     'undo': async () => {
@@ -152,9 +203,7 @@ export function buildActions() {
         state.setStatus('Copy an object first, then select a target object for Paste Style.');
         return;
       }
-      for (const id of state.selectedIds) {
-        await state.engine.call('applyStyleString', id, state.clipboardStyle);
-      }
+      for (const id of state.selectedIds) await state.engine.call('applyStyleString', id, state.clipboardStyle);
       state.recordHistory('Paste style');
       await state.refreshUI();
       state.render();
@@ -190,15 +239,49 @@ export function buildActions() {
       state.render();
     },
     'select-all': async () => {
-      state.selectedIds = state.objects.filter((o) => !o.isLayer && o.visible && !o.locked).map((o) => o.id);
+      const parentScope = state.activeContainer || null;
+      state.selectedIds = state.objects
+        .filter((o) => !o.isLayer && o.visible && !o.locked && (!parentScope || o.parentId === parentScope))
+        .map((o) => o.id);
       await state.refreshUI();
       state.redrawOverlays();
     },
     'deselect': async () => {
+      if (state.activeContainer) {
+        await actions['exit-group']();
+        return;
+      }
       state.selectedIds = [];
       state.penPoints = [];
+      state.connectorStartId = null;
       await state.refreshUI();
       state.redrawOverlays();
+    },
+
+    // Group Isolation Mode
+    'enter-group': async () => {
+      if (!state.engine || state.selectedIds.length !== 1) return;
+      const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
+      if (!obj || !obj.isGroup || obj.isLayer) {
+        state.setStatus('Select a Group (<g>) to enter Group Isolation Mode.');
+        return;
+      }
+      await state.engine.call('setActiveContainer', obj.id);
+      state.activeContainer = obj.id;
+      state.selectedIds = [];
+      await state.refreshUI();
+      state.redrawOverlays();
+      state.setStatus(`Entered group #${obj.id} — click objects inside to edit, press Esc to exit.`);
+    },
+    'exit-group': async () => {
+      if (!state.engine || !state.activeContainer) return;
+      const prev = state.activeContainer;
+      await state.engine.call('setActiveContainer', '');
+      state.activeContainer = '';
+      state.selectedIds = [prev];
+      await state.refreshUI();
+      state.redrawOverlays();
+      state.setStatus('Exited Group Isolation Mode.');
     },
 
     'zoom-in': () => setZoomBy(1.25),
@@ -218,6 +301,13 @@ export function buildActions() {
     'render-3': () => setRenderMode(3),
     'render-4': () => setRenderMode(4),
 
+    'toggle-cmyk': async () => {
+      state.cmykProofing = !state.cmykProofing;
+      document.getElementById('cmd-cmyk').classList.toggle('active', state.cmykProofing);
+      if (state.engine) await state.engine.call('setCmykProofing', state.cmykProofing);
+      state.render();
+      state.setStatus(state.cmykProofing ? 'CMYK Soft-Proofing enabled (LittleCMS2 CIELAB print gamut).' : 'CMYK Soft-Proofing disabled.');
+    },
     'toggle-grayscale': async () => {
       state.grayscale = !state.grayscale;
       document.getElementById('cmd-grayscale').classList.toggle('active', state.grayscale);
@@ -241,7 +331,6 @@ export function buildActions() {
       if (chk) chk.checked = state.snapConfig.enabled;
       state.snapIndicator = null;
       state.redrawOverlays();
-      state.setStatus(state.snapConfig.enabled ? 'Smart Snapping enabled (Nodes, BBox, Guides, Page).' : 'Smart Snapping disabled.');
     },
     'toggle-rulers': () => {
       state.showRulers = !state.showRulers;
@@ -255,7 +344,6 @@ export function buildActions() {
       state.recordHistory('Clear guides');
       await state.refreshUI();
       state.redrawOverlays();
-      state.setStatus('Cleared all canvas guides.');
     },
 
     'add-layer': async () => {
@@ -266,7 +354,6 @@ export function buildActions() {
         state.openDialog('layers');
         state.recordHistory(`Add Layer ${n}`);
         await state.refreshUI();
-        state.setStatus(`Added Layer ${n}`);
       }
     },
 
@@ -294,46 +381,29 @@ export function buildActions() {
       }
     },
 
-    // Clipping, Masking & Clones
     'clip-set': async () => {
-      if (!state.engine || state.selectedIds.length !== 2) {
-        state.setStatus('Select 2 objects (target first, clip shape second) to Set Clip.');
-        return;
-      }
+      if (!state.engine || state.selectedIds.length !== 2) { state.setStatus('Select 2 objects to Set Clip.'); return; }
       if (await state.engine.call('setClip', state.selectedIds[0], state.selectedIds[1])) {
         state.selectedIds = [state.selectedIds[0]];
-        state.recordHistory('Set Clip');
-        await state.refreshUI();
-        state.render();
-        state.setStatus('Applied SVG <clipPath>.');
+        state.recordHistory('Set Clip'); await state.refreshUI(); state.render();
       }
     },
     'clip-release': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       for (const id of state.selectedIds) await state.engine.call('releaseClip', id);
-      state.recordHistory('Release Clip');
-      await state.refreshUI();
-      state.render();
+      state.recordHistory('Release Clip'); await state.refreshUI(); state.render();
     },
     'mask-set': async () => {
-      if (!state.engine || state.selectedIds.length !== 2) {
-        state.setStatus('Select 2 objects (target first, mask shape second) to Set Mask.');
-        return;
-      }
+      if (!state.engine || state.selectedIds.length !== 2) { state.setStatus('Select 2 objects to Set Mask.'); return; }
       if (await state.engine.call('setMask', state.selectedIds[0], state.selectedIds[1])) {
         state.selectedIds = [state.selectedIds[0]];
-        state.recordHistory('Set Mask');
-        await state.refreshUI();
-        state.render();
-        state.setStatus('Applied SVG <mask>.');
+        state.recordHistory('Set Mask'); await state.refreshUI(); state.render();
       }
     },
     'mask-release': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       for (const id of state.selectedIds) await state.engine.call('releaseMask', id);
-      state.recordHistory('Release Mask');
-      await state.refreshUI();
-      state.render();
+      state.recordHistory('Release Mask'); await state.refreshUI(); state.render();
     },
     'clone-create': async () => {
       if (!state.engine || !state.selectedIds.length) return;
@@ -344,118 +414,80 @@ export function buildActions() {
       }
       if (created.length) {
         state.selectedIds = created;
-        state.recordHistory('Create Clone');
-        await state.refreshUI();
-        state.render();
-        state.setStatus(`Created linked <use> clone #${created[0]}.`);
+        state.recordHistory('Create Clone'); await state.refreshUI(); state.render();
       }
     },
     'clone-unlink': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       const out = [];
-      for (const id of state.selectedIds) {
-        const nid = await state.engine.call('unlinkClone', id);
-        out.push(nid || id);
-      }
+      for (const id of state.selectedIds) out.push((await state.engine.call('unlinkClone', id)) || id);
       state.selectedIds = out;
-      state.recordHistory('Unlink Clone');
-      await state.refreshUI();
-      state.render();
+      state.recordHistory('Unlink Clone'); await state.refreshUI(); state.render();
+    },
+    'obj-to-pattern': async () => {
+      if (!state.engine || !state.selectedIds.length) return;
+      const pid = await state.engine.call('objectToPattern', state.selectedIds[0]);
+      if (pid) {
+        await state.engine.call('setStyleProperty', state.selectedIds[0], 'fill', `url(#${pid})`);
+        state.recordHistory('Object to Pattern'); await state.refreshUI(); state.render();
+        state.setStatus(`Created custom SVG <pattern id="${pid}"> from selection.`);
+      }
     },
 
-    'raise': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('raiseObject', id);
-      state.recordHistory('Raise'); await state.refreshUI(); state.render();
-    },
-    'lower': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('lowerObject', id);
-      state.recordHistory('Lower'); await state.refreshUI(); state.render();
-    },
-    'raise-top': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('raiseToTop', id);
-      state.recordHistory('Raise to Top'); await state.refreshUI(); state.render();
-    },
-    'lower-bottom': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('lowerToBottom', id);
-      state.recordHistory('Lower to Bottom'); await state.refreshUI(); state.render();
-    },
+    'raise': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('raiseObject', id); state.recordHistory('Raise'); await state.refreshUI(); state.render(); },
+    'lower': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('lowerObject', id); state.recordHistory('Lower'); await state.refreshUI(); state.render(); },
+    'raise-top': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('raiseToTop', id); state.recordHistory('Raise to Top'); await state.refreshUI(); state.render(); },
+    'lower-bottom': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('lowerToBottom', id); state.recordHistory('Lower to Bottom'); await state.refreshUI(); state.render(); },
 
-    'rotate-cw': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('rotateObject', id, 90);
-      state.recordHistory('Rotate 90° CW'); await state.refreshUI(); state.render();
-    },
-    'rotate-ccw': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('rotateObject', id, -90);
-      state.recordHistory('Rotate 90° CCW'); await state.refreshUI(); state.render();
-    },
-    'flip-h': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('flipObject', id, true);
-      state.recordHistory('Flip Horizontal'); await state.refreshUI(); state.render();
-    },
-    'flip-v': async () => {
-      if (!state.engine || !state.selectedIds.length) return;
-      for (const id of state.selectedIds) await state.engine.call('flipObject', id, false);
-      state.recordHistory('Flip Vertical'); await state.refreshUI(); state.render();
-    },
+    'rotate-cw': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('rotateObject', id, 90); state.recordHistory('Rotate 90° CW'); await state.refreshUI(); state.render(); },
+    'rotate-ccw': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('rotateObject', id, -90); state.recordHistory('Rotate 90° CCW'); await state.refreshUI(); state.render(); },
+    'flip-h': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('flipObject', id, true); state.recordHistory('Flip Horizontal'); await state.refreshUI(); state.render(); },
+    'flip-v': async () => { if (!state.engine || !state.selectedIds.length) return; for (const id of state.selectedIds) await state.engine.call('flipObject', id, false); state.recordHistory('Flip Vertical'); await state.refreshUI(); state.render(); },
 
     'obj-to-path': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       const converted = [];
-      for (const id of state.selectedIds) {
-        const nid = await state.engine.call('objectToPath', id);
-        converted.push(nid || id);
-      }
+      for (const id of state.selectedIds) converted.push((await state.engine.call('objectToPath', id)) || id);
       state.selectedIds = converted;
       if (state.tool === 'node') state.nodeEditId = converted[0];
-      state.recordHistory('Object to Path');
-      await state.refreshUI(); state.render();
+      state.recordHistory('Object to Path'); await state.refreshUI(); state.render();
     },
     'stroke-to-path': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       const converted = [];
-      for (const id of state.selectedIds) {
-        const nid = await state.engine.call('strokeToPath', id);
-        converted.push(nid || id);
-      }
+      for (const id of state.selectedIds) converted.push((await state.engine.call('strokeToPath', id)) || id);
       state.selectedIds = converted;
-      state.recordHistory('Stroke to Path');
-      await state.refreshUI(); state.render();
-      state.setStatus('Converted stroke to filled path.');
+      state.recordHistory('Stroke to Path'); await state.refreshUI(); state.render();
     },
     'path-inset': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       const out = [];
-      for (const id of state.selectedIds) {
-        const nid = await state.engine.call('pathOffset', id, -6.0);
-        out.push(nid || id);
-      }
+      for (const id of state.selectedIds) out.push((await state.engine.call('pathOffset', id, -6.0)) || id);
       state.selectedIds = out;
-      state.recordHistory('Path Inset');
-      await state.refreshUI(); state.render();
+      state.recordHistory('Path Inset'); await state.refreshUI(); state.render();
     },
     'path-outset': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       const out = [];
-      for (const id of state.selectedIds) {
-        const nid = await state.engine.call('pathOffset', id, 6.0);
-        out.push(nid || id);
-      }
+      for (const id of state.selectedIds) out.push((await state.engine.call('pathOffset', id, 6.0)) || id);
       state.selectedIds = out;
-      state.recordHistory('Path Outset');
-      await state.refreshUI(); state.render();
+      state.recordHistory('Path Outset'); await state.refreshUI(); state.render();
     },
     'bool-union': () => runBool('union'),
     'bool-diff': () => runBool('difference'),
     'bool-inters': () => runBool('intersection'),
     'bool-excl': () => runBool('exclusion'),
     'bool-div': () => runBool('division'),
+    'path-fracture': async () => {
+      if (!state.engine || state.selectedIds.length < 2) { state.setStatus('Select 2+ overlapping shapes to Fracture.'); return; }
+      const ids = JSON.parse(await state.engine.call('pathFracture', state.selectedIds.join(',')));
+      if (ids.length) { state.selectedIds = ids; state.recordHistory('Path Fracture'); await state.refreshUI(); state.render(); state.setStatus(`Fractured into ${ids.length} non-overlapping regions.`); }
+    },
+    'path-flatten': async () => {
+      if (!state.engine || state.selectedIds.length < 2) { state.setStatus('Select 2+ overlapping shapes to Flatten.'); return; }
+      const ids = JSON.parse(await state.engine.call('pathFlatten', state.selectedIds.join(',')));
+      if (ids.length) { state.selectedIds = ids; state.recordHistory('Path Flatten'); await state.refreshUI(); state.render(); state.setStatus(`Flattened ${ids.length} shapes in z-order.`); }
+    },
     'path-combine': async () => {
       if (!state.engine || state.selectedIds.length < 2) return;
       const nid = await state.engine.call('combinePaths', state.selectedIds.join(','));
@@ -478,30 +510,32 @@ export function buildActions() {
     },
 
     'text-on-path': async () => {
-      if (!state.engine || state.selectedIds.length !== 2) {
-        state.setStatus('Select 1 Text object and 1 Path/Shape (Shift+Click) to Put Text on Path.');
-        return;
-      }
+      if (!state.engine || state.selectedIds.length !== 2) { state.setStatus('Select 1 Text and 1 Path/Shape to Put Text on Path.'); return; }
       const o0 = state.objects.find((o) => o.id === state.selectedIds[0]);
       const o1 = state.objects.find((o) => o.id === state.selectedIds[1]);
       const textObj = o0?.isText ? o0 : (o1?.isText ? o1 : null);
       const pathObj = textObj === o0 ? o1 : o0;
-      if (!textObj || !pathObj) {
-        state.setStatus('One of the 2 selected objects must be a Text object.');
-        return;
-      }
+      if (!textObj || !pathObj) { state.setStatus('Select 1 Text object and 1 Shape/Path.'); return; }
       if (await state.engine.call('putTextOnPath', textObj.id, pathObj.id)) {
-        state.recordHistory('Put Text on Path');
-        await state.refreshUI();
-        state.render();
-        state.setStatus(`Bound #${textObj.id} onto path #${pathObj.id}.`);
+        state.recordHistory('Put Text on Path'); await state.refreshUI(); state.render();
+      }
+    },
+    'text-flow-shape': async () => {
+      if (!state.engine || state.selectedIds.length !== 2) { state.setStatus('Select 1 Text and 1 Shape to Flow Text into Shape.'); return; }
+      const o0 = state.objects.find((o) => o.id === state.selectedIds[0]);
+      const o1 = state.objects.find((o) => o.id === state.selectedIds[1]);
+      const textObj = o0?.isText ? o0 : (o1?.isText ? o1 : null);
+      const shapeObj = textObj === o0 ? o1 : o0;
+      if (!textObj || !shapeObj) return;
+      if (await state.engine.call('flowTextIntoShape', textObj.id, shapeObj.id)) {
+        state.recordHistory('Flow Text in Shape'); await state.refreshUI(); state.render();
+        state.setStatus(`Flowed #${textObj.id} inside #${shapeObj.id} via SVG2 shape-inside.`);
       }
     },
     'text-remove-path': async () => {
       if (!state.engine || !state.selectedIds.length) return;
       for (const id of state.selectedIds) await state.engine.call('removeTextFromPath', id);
-      state.recordHistory('Remove Text from Path');
-      await state.refreshUI(); state.render();
+      state.recordHistory('Remove Text from Path'); await state.refreshUI(); state.render();
     },
 
     'open-fill': () => state.openDialog('fill'),
@@ -509,7 +543,11 @@ export function buildActions() {
     'open-lpe': () => state.openDialog('lpe'),
     'open-trace': () => state.openDialog('trace'),
     'open-text': () => state.openDialog('text'),
-    'open-align': () => state.openDialog('align'),
+    'open-transform': () => state.openDialog('transform'),
+    'open-align': () => state.openDialog('transform'),
+    'open-symbols': () => state.openDialog('symbols'),
+    'open-python': () => state.openDialog('python'),
+    'open-collab': () => state.openDialog('collab'),
     'open-history': () => state.openDialog('history'),
     'open-doc': () => state.openDialog('doc'),
     'open-xml': () => state.openDialog('xml'),
@@ -520,8 +558,11 @@ export function buildActions() {
 
 export function initMenus(actions) {
   let openMenu = null;
-  const closeMenus = () => {
+  const ctxMenu = document.getElementById('context-menu');
+
+  const closeAllMenus = () => {
     document.querySelectorAll('.menu-item.open').forEach((m) => m.classList.remove('open'));
+    ctxMenu.classList.add('hidden');
     openMenu = null;
   };
 
@@ -530,27 +571,37 @@ export function initMenus(actions) {
     trig.addEventListener('click', (e) => {
       e.stopPropagation();
       const wasOpen = item.classList.contains('open');
-      closeMenus();
-      if (!wasOpen) {
-        item.classList.add('open');
-        openMenu = item;
-      }
+      closeAllMenus();
+      if (!wasOpen) { item.classList.add('open'); openMenu = item; }
     });
     item.addEventListener('mouseenter', () => {
       if (openMenu && openMenu !== item) {
-        closeMenus();
+        closeAllMenus();
         item.classList.add('open');
         openMenu = item;
       }
     });
   });
 
-  document.addEventListener('click', closeMenus);
+  // Right-Click Context Menu on Canvas & Layers Tree
+  const showContextMenu = (e) => {
+    e.preventDefault();
+    closeAllMenus();
+    const x = Math.min(window.innerWidth - 210, e.clientX);
+    const y = Math.min(window.innerHeight - 360, e.clientY);
+    ctxMenu.style.left = `${Math.max(4, x)}px`;
+    ctxMenu.style.top = `${Math.max(4, y)}px`;
+    ctxMenu.classList.remove('hidden');
+  };
+  document.getElementById('inkscape-canvas').addEventListener('contextmenu', showContextMenu);
+  document.getElementById('obj-list').addEventListener('contextmenu', showContextMenu);
+
+  document.addEventListener('click', closeAllMenus);
 
   document.querySelectorAll('[data-act]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      closeMenus();
+      closeAllMenus();
       const fn = actions[btn.dataset.act];
       if (fn) fn();
     });
@@ -565,17 +616,13 @@ export function initMenus(actions) {
     actions[`render-${e.target.value}`]?.();
   });
 
-  // File Inputs
+  // File Inputs (SVG, Raster Image, PDF/AI, AutoCAD DXF, Custom Fonts)
   document.getElementById('file-svg-input').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file || !state.engine) return;
-    const text = await file.text();
-    if (await state.engine.call('loadSvg', text)) {
-      state.selectedIds = [];
-      state.nodeEditId = null;
-      state.recordHistory(`Open ${file.name}`);
-      await state.refreshUI();
-      state.fitPage();
+    if (await state.engine.call('loadSvg', await file.text())) {
+      state.selectedIds = []; state.nodeEditId = null;
+      state.recordHistory(`Open ${file.name}`); await state.refreshUI(); state.fitPage();
       state.setStatus(`Opened ${file.name}`);
     }
     e.target.value = '';
@@ -589,24 +636,49 @@ export function initMenus(actions) {
       const dataUri = reader.result;
       const img = new Image();
       img.onload = async () => {
-        const maxDim = 360;
-        const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const sc = Math.min(1, 360 / Math.max(img.width, img.height));
         const w = Math.round(img.width * sc), h = Math.round(img.height * sc);
         const id = await state.engine.call('addImage', dataUri, (state.docWidth - w) / 2, (state.docHeight - h) / 2, w, h);
         if (id) {
-          state.selectedIds = [id];
-          state.recordHistory(`Import ${file.name}`);
-          await state.refreshUI();
-          state.render();
-          if (typeof state.loadTraceImageFromDataUrl === 'function') {
-            state.loadTraceImageFromDataUrl(dataUri);
-          }
-          state.setStatus(`Imported image ${file.name} (${img.width}×${img.height}).`);
+          state.selectedIds = [id]; state.recordHistory(`Import ${file.name}`);
+          await state.refreshUI(); state.render();
+          if (typeof state.loadTraceImageFromDataUrl === 'function') state.loadTraceImageFromDataUrl(dataUri);
         }
       };
       img.src = dataUri;
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
+  });
+
+  document.getElementById('file-pdf-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !state.engine) return;
+    try {
+      state.setStatus(`Importing vector paths & text from ${file.name} via PDF.js…`);
+      const svg = await importPdfOrAiToSvg(await file.arrayBuffer());
+      if (await state.engine.call('loadSvg', svg)) {
+        state.selectedIds = [];
+        state.recordHistory(`Import ${file.name}`);
+        await state.refreshUI(); state.fitPage();
+        state.setStatus(`Imported editable vectors from ${file.name}.`);
+      }
+    } catch (err) {
+      state.setStatus(`PDF/AI import failed: ${err.message}`);
+    }
+    e.target.value = '';
+  });
+
+  document.getElementById('file-dxf-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !state.engine) return;
+    const svg = parseDxfToSvg(await file.text());
+    if (await state.engine.call('loadSvg', svg)) {
+      state.selectedIds = [];
+      state.recordHistory(`Import DXF ${file.name}`);
+      await state.refreshUI(); state.fitPage();
+      state.setStatus(`Imported AutoCAD DXF entities from ${file.name}.`);
+    }
     e.target.value = '';
   });
 
@@ -618,22 +690,33 @@ export function initMenus(actions) {
     for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
     if (await state.engine.call('addFont', file.name, bin)) {
       state.fonts = JSON.parse(await state.engine.call('listFonts'));
-      await state.refreshUI();
-      state.render();
-      state.setStatus(`Loaded font ${file.name} into Fontconfig VFS (${state.fonts.length} families).`);
+      await state.refreshUI(); state.render();
+      state.setStatus(`Loaded font ${file.name} into Fontconfig VFS.`);
     }
     e.target.value = '';
   });
 
-  // Left Toolbox
   document.querySelectorAll('.tool-btn').forEach((btn) => {
     btn.addEventListener('click', () => state.setTool(btn.dataset.tool));
   });
 
-  // Global Inkscape Keyboard Shortcuts
-  window.addEventListener('keydown', (e) => {
+  // Global Keyboard Shortcuts + Arrow Key Nudging
+  window.addEventListener('keydown', async (e) => {
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    // Arrow key nudging (1px / Shift = 10px)
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && state.selectedIds.length && state.engine) {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+      const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+      for (const id of state.selectedIds) await state.engine.call('translateObject', id, dx, dy);
+      state.recordHistory('Nudge');
+      await state.refreshUI();
+      state.render();
+      return;
+    }
 
     const mod = e.ctrlKey || e.metaKey;
     if (mod) {
@@ -649,7 +732,7 @@ export function initMenus(actions) {
       if (k === 'g' && !e.shiftKey) { e.preventDefault(); actions.group(); return; }
       if (k === 'g' && e.shiftKey) { e.preventDefault(); actions.ungroup(); return; }
       if (k === 'a' && !e.shiftKey) { e.preventDefault(); actions['select-all'](); return; }
-      if (k === 'a' && e.shiftKey) { e.preventDefault(); actions['open-align'](); return; }
+      if ((k === 'a' || k === 'm') && e.shiftKey) { e.preventDefault(); actions['open-transform'](); return; }
       if (k === 'f' && e.shiftKey) { e.preventDefault(); actions['open-fill'](); return; }
       if (k === 'l' && e.shiftKey) { e.preventDefault(); actions['open-layers'](); return; }
       if (k === 'l' && !e.shiftKey) { e.preventDefault(); actions['path-simplify'](); return; }
@@ -686,6 +769,7 @@ export function initMenus(actions) {
     const k = e.key.toLowerCase();
     if (k === 's' || e.key === 'F1') { e.preventDefault(); state.setTool('select'); }
     else if (k === 'n' || e.key === 'F2') { e.preventDefault(); state.setTool('node'); }
+    else if (k === 'b' && e.shiftKey) { e.preventDefault(); state.setTool('shapebuilder'); }
     else if (k === 'r' || e.key === 'F4') { e.preventDefault(); state.setTool('rect'); }
     else if (k === 'e' || e.key === 'F5') { e.preventDefault(); state.setTool('ellipse'); }
     else if (e.key === '*') { e.preventDefault(); state.setTool('star'); }
@@ -695,9 +779,11 @@ export function initMenus(actions) {
     else if (k === 'c') { e.preventDefault(); state.setTool('calligraphy'); }
     else if (k === 't' || e.key === 'F8') { e.preventDefault(); state.setTool('text'); }
     else if (k === 'g') { e.preventDefault(); state.setTool('gradient'); }
+    else if (k === 'u') { e.preventDefault(); state.setTool('bucket'); }
     else if (k === 'd') { e.preventDefault(); state.setTool('dropper'); }
     else if (k === 'x') { e.preventDefault(); state.setTool('eraser'); }
     else if (k === 'a') { e.preventDefault(); state.setTool('spray'); }
+    else if (k === 'o') { e.preventDefault(); state.setTool('connector'); }
     else if (k === 'm') { e.preventDefault(); state.setTool('measure'); }
     else if (k === 'z') { e.preventDefault(); state.setTool('zoom'); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); actions.delete(); }

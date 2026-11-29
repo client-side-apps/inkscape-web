@@ -1,4 +1,4 @@
-// Async RPC client + coalesced 60fps render scheduler for the Inkscape WASM Web Worker
+// Async RPC client + coalesced dirty-rect 60fps render scheduler for the Inkscape WASM Web Worker
 
 export class InkscapeEngineClient {
   constructor() {
@@ -53,9 +53,20 @@ export class InkscapeEngineClient {
     return this._send({ type: 'binary', method, args });
   }
 
-  // Coalescing render queue: at most 1 render in flight; intermediate drag frames are collapsed
-  scheduleRender(w, h, panX, panY, zoom, checkerboard, onFrame) {
-    this.queuedRender = { w, h, panX, panY, zoom, checkerboard, onFrame };
+  // Coalescing render queue supporting full & dirty-rect partial viewport blits
+  scheduleRender(w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect = null) {
+    if (this.queuedRender && this.queuedRender.dirtyRect && dirtyRect) {
+      // Union queued dirty rects so nothing is lost when collapsing drag frames
+      const a = this.queuedRender.dirtyRect;
+      const x0 = Math.min(a.x, dirtyRect.x);
+      const y0 = Math.min(a.y, dirtyRect.y);
+      const x1 = Math.max(a.x + a.w, dirtyRect.x + dirtyRect.w);
+      const y1 = Math.max(a.y + a.h, dirtyRect.y + dirtyRect.h);
+      dirtyRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    } else if (this.queuedRender && !this.queuedRender.dirtyRect) {
+      dirtyRect = null; // Full render already queued
+    }
+    this.queuedRender = { w, h, panX, panY, zoom, checkerboard, onFrame, dirtyRect };
     if (!this.renderInFlight) this._pumpRender();
   }
 
@@ -67,7 +78,7 @@ export class InkscapeEngineClient {
     try {
       const frame = await this._send({
         type: 'render',
-        args: [job.w, job.h, job.panX, job.panY, job.zoom, job.checkerboard],
+        args: [job.w, job.h, job.panX, job.panY, job.zoom, job.checkerboard, job.dirtyRect],
       });
       job.onFrame(frame);
     } catch (err) {

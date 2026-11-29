@@ -1,0 +1,17 @@
+{
+  "name": "Inkscape web",
+  "short_name": "Inkscape web",
+  "description": "Full C++ Inkscape vector graphics editor running client-side in WebAssembly.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1e1e1e",
+  "theme_color": "#242424",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

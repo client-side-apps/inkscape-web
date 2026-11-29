@@ -19,6 +19,7 @@
 
 #include <cairo.h>
 #include <cairo-pdf.h>
+#include <cairo-ps.h>
 #include <pango/pango.h>
 #include <2geom/affine.h>
 #include <2geom/bezier-curve.h>
@@ -74,6 +75,7 @@
 
 #include "wasm_lpe.h"
 #include "wasm_snap_trace.h"
+#include "wasm_pro.h"
 
 extern "C" void glib_init(void);
 
@@ -357,6 +359,7 @@ public:
     {
         _detach_drawing();
         _active_layer_id.clear();
+        _active_container_id.clear();
         _doc = SPDocument::createNewDocFromMem({svgText.data(), svgText.size()});
         if (!_doc || !_doc->getRoot()) {
             _doc.reset();
@@ -423,22 +426,52 @@ public:
         }
     }
 
-    // Persistent Cairo surface + Inkscape DrawingCache enabled for fast interactive rendering.
+    void setCmykProofing(bool enabled)
+    {
+        _cmyk_proofing = enabled;
+    }
+
+    void setActiveContainer(std::string const &groupId)
+    {
+        _active_container_id = groupId;
+    }
+
+    std::string getActiveContainer() const
+    {
+        return _active_container_id;
+    }
+
+    // Persistent Cairo surface + Inkscape DrawingCache + SIMD RGBA + Dirty-Rect partial blitting
     emscripten::val renderViewport(int width, int height, double panX, double panY, double zoom, bool checkerboard)
+    {
+        return renderViewportDirty(width, height, panX, panY, zoom, checkerboard, 0, 0, width, height);
+    }
+
+    emscripten::val renderViewportDirty(int width, int height, double panX, double panY, double zoom, bool checkerboard,
+                                        int dirtyX, int dirtyY, int dirtyW, int dirtyH)
     {
         if (width <= 0 || height <= 0) {
             _rgba_buf.clear();
             return emscripten::val(emscripten::typed_memory_view(_rgba_buf.size(), _rgba_buf.data()));
         }
 
-        if (!_vp_surface || _vp_w != width || _vp_h != height) {
+        bool fullReset = (!_vp_surface || _vp_w != width || _vp_h != height);
+        if (fullReset) {
             if (_vp_surface) cairo_surface_destroy(_vp_surface);
             _vp_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
             _vp_w = width;
             _vp_h = height;
+            dirtyX = 0; dirtyY = 0; dirtyW = width; dirtyH = height;
         }
 
+        int rx = std::clamp(dirtyX, 0, width - 1);
+        int ry = std::clamp(dirtyY, 0, height - 1);
+        int rw = std::clamp(dirtyW, 1, width - rx);
+        int rh = std::clamp(dirtyH, 1, height - ry);
+
         cairo_t *cr = cairo_create(_vp_surface);
+        cairo_rectangle(cr, rx, ry, rw, rh);
+        cairo_clip(cr);
 
         // Desk background
         cairo_set_source_rgb(cr, 0.145, 0.153, 0.173);
@@ -447,7 +480,6 @@ public:
         if (_doc && _drawing) {
             _doc->ensureUpToDate();
 
-            // Gather page rects (supports multi-page documents via PageManager!)
             std::vector<Geom::Rect> pageRects;
             auto &pm = _doc->getPageManager();
             if (pm.hasPages()) {
@@ -459,7 +491,6 @@ public:
                 pageRects.emplace_back(0.0, 0.0, _doc->getWidth().value("px"), _doc->getHeight().value("px"));
             }
 
-            // Draw page shadows and backgrounds
             for (auto const &pr : pageRects) {
                 double px0 = panX + pr.left() * zoom;
                 double py0 = panY + pr.top() * zoom;
@@ -484,16 +515,14 @@ public:
                 cairo_restore(cr);
             }
 
-            // Render Inkscape::Drawing (uses Inkscape's internal DrawingCache!)
             Geom::Affine affine = Geom::Scale(zoom, zoom) * Geom::Translate(panX, panY);
             _drawing->root()->setTransform(affine);
-            Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, width, height);
+            Geom::IntRect area = Geom::IntRect::from_xywh(rx, ry, rw, rh);
             _drawing->update(area);
 
             Inkscape::DrawingContext dc(_vp_surface, Geom::Point(0, 0));
             _drawing->render(dc, area, 0);
 
-            // Crisp page borders
             for (auto const &pr : pageRects) {
                 double px0 = panX + pr.left() * zoom;
                 double py0 = panY + pr.top() * zoom;
@@ -509,10 +538,10 @@ public:
         cairo_destroy(cr);
         cairo_surface_flush(_vp_surface);
 
-        cairo_argb32_to_rgba(
+        InkscapeWasm::argb32_to_rgba_region(
             cairo_image_surface_get_data(_vp_surface),
             cairo_image_surface_get_stride(_vp_surface),
-            width, height, _rgba_buf);
+            rx, ry, rw, rh, _rgba_buf, _cmyk_proofing);
 
         return emscripten::val(emscripten::typed_memory_view(_rgba_buf.size(), _rgba_buf.data()));
     }
@@ -525,8 +554,12 @@ public:
         _drawing->root()->setTransform(affine);
         _drawing->update();
 
+        SPObject *scope = _doc->getRoot();
+        if (!_active_container_id.empty()) {
+            if (auto *c = _find_obj(_active_container_id)) scope = c;
+        }
         Geom::Point pt(screenX, screenY);
-        if (auto *hit = _pick_topmost(_doc->getRoot(), pt)) {
+        if (auto *hit = _pick_topmost(scope, pt)) {
             if (auto const *id = hit->getId()) {
                 return id;
             }
@@ -538,9 +571,13 @@ public:
     {
         if (!_doc || !_doc->getRoot()) return "[]";
         _doc->ensureUpToDate();
+        SPObject *scope = _doc->getRoot();
+        if (!_active_container_id.empty()) {
+            if (auto *c = _find_obj(_active_container_id)) scope = c;
+        }
         Geom::Rect query(Geom::Point(x, y), Geom::Point(x + w, y + h));
         std::vector<std::string> hits;
-        _collect_in_rect(_doc->getRoot(), query, hits);
+        _collect_in_rect(scope, query, hits);
         std::ostringstream ss;
         ss << "[";
         for (size_t i = 0; i < hits.size(); ++i) {
@@ -1468,6 +1505,110 @@ public:
         return scaleObject(id, horizontal ? -1.0 : 1.0, horizontal ? 1.0 : -1.0);
     }
 
+    bool skewObject(std::string const &id, double skewXDeg, double skewYDeg)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        auto box = item->documentGeometricBounds();
+        Geom::Point c = box ? box->midpoint() : Geom::Point(0, 0);
+        double kx = std::tan(skewXDeg * M_PI / 180.0);
+        double ky = std::tan(skewYDeg * M_PI / 180.0);
+        Geom::Affine skew(1.0, ky, kx, 1.0, 0.0, 0.0);
+        Geom::Affine p2doc = item->i2doc_affine();
+        Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
+        Geom::Affine doc_xf = Geom::Translate(-c) * skew * Geom::Translate(c);
+        item->doWriteTransform(p2doc * doc_xf * parent_i2doc.inverse());
+        InkscapeWasm::update_all_connectors(_doc.get());
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Skew object"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    bool transformObjectMatrix(std::string const &id, double a, double b, double c, double d, double e, double f)
+    {
+        auto *item = _find_item(id);
+        if (!item) return false;
+        _doc->ensureUpToDate();
+        Geom::Affine mat(a, b, c, d, e, f);
+        Geom::Affine p2doc = item->i2doc_affine();
+        Geom::Affine parent_i2doc = item->transform.inverse() * p2doc;
+        item->doWriteTransform(p2doc * mat * parent_i2doc.inverse());
+        InkscapeWasm::update_all_connectors(_doc.get());
+        Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Matrix transform"), "");
+        _doc->ensureUpToDate();
+        return true;
+    }
+
+    // Track 1 & 2 Pro Engines: Shape Builder, Fracture, Flatten, Patterns, Symbols, Tiled Clones, Connectors, Flowed Text
+    std::string shapeBuilderRegions(std::string const &idsCsv)
+    {
+        return InkscapeWasm::shape_builder_regions(_doc.get(), split_csv(idsCsv));
+    }
+
+    std::string shapeBuilderCommit(std::string const &idsCsv, std::string const &groupsJson, std::string const &deletedJson)
+    {
+        return InkscapeWasm::shape_builder_commit(_doc.get(), split_csv(idsCsv), groupsJson, deletedJson);
+    }
+
+    std::string pathFracture(std::string const &idsCsv)
+    {
+        return InkscapeWasm::path_fracture(_doc.get(), split_csv(idsCsv));
+    }
+
+    std::string pathFlatten(std::string const &idsCsv)
+    {
+        return InkscapeWasm::path_flatten(_doc.get(), split_csv(idsCsv));
+    }
+
+    bool setPatternFill(std::string const &id, std::string const &prop,
+                        std::string const &patternType, std::string const &fgColor,
+                        std::string const &bgColor, double scale)
+    {
+        return InkscapeWasm::set_pattern_fill(_doc.get(), _find_item(id), prop, patternType, fgColor, bgColor, scale);
+    }
+
+    std::string objectToPattern(std::string const &id)
+    {
+        return InkscapeWasm::object_to_pattern(_doc.get(), _find_item(id));
+    }
+
+    std::string addSymbolInstance(std::string const &symId, std::string const &innerSvg,
+                                  std::string const &viewBox, double x, double y, double w, double h)
+    {
+        return InkscapeWasm::add_symbol_instance(_doc.get(), _target_layer_repr(), symId, innerSvg, viewBox, x, y, w, h);
+    }
+
+    std::string createTiledClones(std::string const &id, int rows, int cols,
+                                  double shiftX, double shiftY, double scaleStepPct,
+                                  double rotStepDeg, double opacityStepPct, std::string const &mode)
+    {
+        return InkscapeWasm::create_tiled_clones(_doc.get(), _find_item(id), rows, cols, shiftX, shiftY,
+                                                 scaleStepPct, rotStepDeg, opacityStepPct, mode);
+    }
+
+    std::string addConnector(std::string const &fromId, std::string const &toId,
+                             std::string const &routing, std::string const &stroke, double strokeW)
+    {
+        return InkscapeWasm::add_connector(_doc.get(), _target_layer_repr(), fromId, toId, routing, stroke, strokeW);
+    }
+
+    int updateConnectors()
+    {
+        return InkscapeWasm::update_all_connectors(_doc.get());
+    }
+
+    std::string addFlowedText(double x, double y, double w, double h, std::string const &content,
+                              double fontSize, std::string const &fontFamily, std::string const &fill)
+    {
+        return InkscapeWasm::add_flowed_text(_doc.get(), _target_layer_repr(), x, y, w, h, content, fontSize, fontFamily, fill);
+    }
+
+    bool flowTextIntoShape(std::string const &textId, std::string const &shapeId)
+    {
+        return InkscapeWasm::flow_text_into_shape(_doc.get(), _find_item(textId), _find_item(shapeId));
+    }
+
     bool raiseObject(std::string const &id)
     {
         auto *item = _find_item(id);
@@ -2189,6 +2330,68 @@ public:
         return sp_repr_save_buf(_doc->getReprDoc()).raw();
     }
 
+    std::string exportPlainSvg()
+    {
+        return InkscapeWasm::export_plain_svg(_doc.get());
+    }
+
+    emscripten::val exportSelectionPng(std::string const &idsCsv, double dpi)
+    {
+        _png_buf.clear();
+        if (!_doc || !_drawing) {
+            return emscripten::val(emscripten::typed_memory_view(_png_buf.size(), _png_buf.data()));
+        }
+        _doc->ensureUpToDate();
+        Geom::OptRect ubox;
+        for (auto const &id : split_csv(idsCsv)) {
+            if (auto *it = _find_item(id)) {
+                auto b = it->documentVisualBounds();
+                if (!b) b = it->documentGeometricBounds();
+                if (b) ubox.unionWith(*b);
+            }
+        }
+        if (!ubox || ubox->width() < 1 || ubox->height() < 1) {
+            return exportPng(dpi);
+        }
+        double scale = dpi / 96.0;
+        double pad = 4.0;
+        int w = std::max(1, static_cast<int>(std::ceil((ubox->width() + pad * 2) * scale)));
+        int h = std::max(1, static_cast<int>(std::ceil((ubox->height() + pad * 2) * scale)));
+        cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+        Geom::Affine aff = Geom::Translate(-(ubox->left() - pad), -(ubox->top() - pad)) * Geom::Scale(scale, scale);
+        _drawing->root()->setTransform(aff);
+        Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, w, h);
+        _drawing->update(area);
+        Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
+        _drawing->render(dc, area, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
+        cairo_surface_write_to_png_stream(surface, vec_write_cb, &_png_buf);
+        cairo_surface_destroy(surface);
+        return emscripten::val(emscripten::typed_memory_view(_png_buf.size(), _png_buf.data()));
+    }
+
+    emscripten::val exportEps()
+    {
+        _eps_buf.clear();
+        if (!_doc || !_drawing) {
+            return emscripten::val(emscripten::typed_memory_view(_eps_buf.size(), _eps_buf.data()));
+        }
+        _doc->ensureUpToDate();
+        double scale = 72.0 / 96.0;
+        double pw = std::max(1.0, _doc->getWidth().value("px") * scale);
+        double ph = std::max(1.0, _doc->getHeight().value("px") * scale);
+        cairo_surface_t *surface = cairo_ps_surface_create_for_stream(vec_write_cb, &_eps_buf, pw, ph);
+        cairo_ps_surface_set_eps(surface, true);
+        _drawing->root()->setTransform(Geom::Scale(scale, scale));
+        Geom::IntRect area = Geom::IntRect::from_xywh(0, 0, static_cast<int>(std::ceil(pw)), static_cast<int>(std::ceil(ph)));
+        _drawing->update(area);
+        Inkscape::DrawingContext dc(surface, Geom::Point(0, 0));
+        _drawing->render(dc, area, Inkscape::DrawingItem::RENDER_BYPASS_CACHE);
+        cairo_surface_show_page(surface);
+        cairo_surface_finish(surface);
+        cairo_surface_destroy(surface);
+        return emscripten::val(emscripten::typed_memory_view(_eps_buf.size(), _eps_buf.data()));
+    }
+
     emscripten::val exportPng(double dpi)
     {
         _png_buf.clear();
@@ -2302,6 +2505,7 @@ private:
         auto *item = _find_item(id);
         if (!item) return false;
         _translate_item_doc(item, dx, dy);
+        InkscapeWasm::update_all_connectors(_doc.get());
         if (doUndo) {
             Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Move object"), "");
         }
@@ -2322,6 +2526,7 @@ private:
                              * Geom::Rotate(degrees * M_PI / 180.0)
                              * Geom::Translate(center);
         item->doWriteTransform(p2doc * doc_rot * parent_i2doc.inverse());
+        InkscapeWasm::update_all_connectors(_doc.get());
         if (doUndo) {
             Inkscape::DocumentUndo::done(_doc.get(), Inkscape::Util::Internal::ContextString("Rotate object"), "");
         }
@@ -2427,6 +2632,11 @@ private:
     Inkscape::XML::Node *_target_layer_repr()
     {
         if (!_doc || !_doc->getRoot()) return nullptr;
+        if (!_active_container_id.empty()) {
+            if (auto *obj = _find_obj(_active_container_id)) {
+                if (obj->getRepr()) return obj->getRepr();
+            }
+        }
         if (!_active_layer_id.empty()) {
             if (auto *obj = _find_obj(_active_layer_id)) {
                 if (obj->getRepr()) return obj->getRepr();
@@ -2506,14 +2716,17 @@ private:
     std::unique_ptr<Inkscape::Drawing> _drawing;
     unsigned _dkey = 0;
     std::string _active_layer_id;
+    std::string _active_container_id;
     Inkscape::RenderMode _render_mode = Inkscape::RenderMode::NORMAL;
     Inkscape::ColorMode _color_mode = Inkscape::ColorMode::NORMAL;
+    bool _cmyk_proofing = false;
     cairo_surface_t *_vp_surface = nullptr;
     int _vp_w = 0;
     int _vp_h = 0;
     std::vector<uint8_t> _rgba_buf;
     std::vector<uint8_t> _png_buf;
     std::vector<uint8_t> _pdf_buf;
+    std::vector<uint8_t> _eps_buf;
 };
 
 EMSCRIPTEN_BINDINGS(inkscape_wasm)
@@ -2528,7 +2741,11 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("setDocumentSize", &InkscapeSession::setDocumentSize)
         .function("setRenderMode", &InkscapeSession::setRenderMode)
         .function("setColorMode", &InkscapeSession::setColorMode)
+        .function("setCmykProofing", &InkscapeSession::setCmykProofing)
+        .function("setActiveContainer", &InkscapeSession::setActiveContainer)
+        .function("getActiveContainer", &InkscapeSession::getActiveContainer)
         .function("renderViewport", &InkscapeSession::renderViewport)
+        .function("renderViewportDirty", &InkscapeSession::renderViewportDirty)
         .function("pickAt", &InkscapeSession::pickAt)
         .function("pickInRect", &InkscapeSession::pickInRect)
         .function("listObjects", &InkscapeSession::listObjects)
@@ -2586,6 +2803,20 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("scaleObjectAbout", &InkscapeSession::scaleObjectAbout)
         .function("setObjectBBox", &InkscapeSession::setObjectBBox)
         .function("flipObject", &InkscapeSession::flipObject)
+        .function("skewObject", &InkscapeSession::skewObject)
+        .function("transformObjectMatrix", &InkscapeSession::transformObjectMatrix)
+        .function("shapeBuilderRegions", &InkscapeSession::shapeBuilderRegions)
+        .function("shapeBuilderCommit", &InkscapeSession::shapeBuilderCommit)
+        .function("pathFracture", &InkscapeSession::pathFracture)
+        .function("pathFlatten", &InkscapeSession::pathFlatten)
+        .function("setPatternFill", &InkscapeSession::setPatternFill)
+        .function("objectToPattern", &InkscapeSession::objectToPattern)
+        .function("addSymbolInstance", &InkscapeSession::addSymbolInstance)
+        .function("createTiledClones", &InkscapeSession::createTiledClones)
+        .function("addConnector", &InkscapeSession::addConnector)
+        .function("updateConnectors", &InkscapeSession::updateConnectors)
+        .function("addFlowedText", &InkscapeSession::addFlowedText)
+        .function("flowTextIntoShape", &InkscapeSession::flowTextIntoShape)
         .function("raiseObject", &InkscapeSession::raiseObject)
         .function("lowerObject", &InkscapeSession::lowerObject)
         .function("raiseToTop", &InkscapeSession::raiseToTop)
@@ -2622,7 +2853,10 @@ EMSCRIPTEN_BINDINGS(inkscape_wasm)
         .function("undo", &InkscapeSession::undo)
         .function("redo", &InkscapeSession::redo)
         .function("exportSvg", &InkscapeSession::exportSvg)
+        .function("exportPlainSvg", &InkscapeSession::exportPlainSvg)
         .function("exportPng", &InkscapeSession::exportPng)
+        .function("exportSelectionPng", &InkscapeSession::exportSelectionPng)
         .function("exportPdf", &InkscapeSession::exportPdf)
+        .function("exportEps", &InkscapeSession::exportEps)
         .function("addFont", &InkscapeSession::addFont);
 }

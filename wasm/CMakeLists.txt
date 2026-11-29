@@ -327,8 +327,10 @@ add_executable(inkscape-core
     "${CMAKE_CURRENT_SOURCE_DIR}/src/inkscape_wasm.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wasm_lpe.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/wasm_snap_trace.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/wasm_pro.cpp"
 )
 
+target_compile_options(inkscape-core PRIVATE -msimd128)
 target_link_libraries(inkscape-core PRIVATE inkscape_core)
 
 set_target_properties(inkscape-core PROPERTIES

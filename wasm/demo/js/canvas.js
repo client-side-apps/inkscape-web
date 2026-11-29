@@ -1,26 +1,31 @@
-// Interactive Canvas Viewport, Live Rulers, Guides, Smart Snapping, Gradient Handles & 18 Tools (Pure JS)
+// Interactive Canvas Viewport, Live Rulers, Guides, Smart Snapping, Dirty-Rect Blit, Touch/Stylus & 21 Tools (Pure JS)
 import { state, subpathsToSvgD, polylineToRibbonD } from './state.js';
 import { applyStyleToSelection } from './dialogs.js';
+import { floodFillToMask } from './pro-tools.js';
+import { parseDxfToSvg, importPdfOrAiToSvg } from './importers.js';
 
 const TOOL_HINTS = {
-  select: 'Select (S): Click/drag to move, drag empty area for marquee, click again for Rotate handles. Drag rulers to create guides.',
+  select: 'Select (S): Click/drag to move, drag empty area for marquee, double-click Group to isolate, right-click for menu.',
   node: 'Node Tool (N): Drag anchors/handles, drag empty area to marquee-select multiple nodes, double-click segment to insert node.',
+  shapebuilder: 'Shape Builder (Shift+B): Select 2+ overlapping shapes first. Drag across regions to merge, Alt+click/drag to delete.',
   rect: 'Rectangle (R): Drag on canvas to draw a rectangle (hold Shift for square).',
   ellipse: 'Ellipse (E): Drag on canvas to draw an ellipse (hold Shift for circle).',
   star: 'Star / Polygon (*): Drag from center outward to draw a star.',
   spiral: 'Spiral (I): Drag from center outward to create a spiral path.',
   pen: 'Bezier Pen (B): Click for corners, click+drag for curves, click start node to close, Enter/double-click to finish.',
   pencil: 'Freehand Pencil (P): Drag to draw a freehand stroke (auto-smoothed with Livarot simplify).',
-  calligraphy: 'Calligraphy (C): Drag to paint angled calligraphic ribbon strokes.',
-  text: 'Text Tool (T): Click canvas to add multi-line text (Shift+Enter for newline) or click existing text to edit.',
+  calligraphy: 'Calligraphy (C): Drag with mouse or pressure-sensitive stylus to paint angled ribbon strokes.',
+  text: 'Text Tool (T): Click for inline text, or drag a rectangle to create an auto-wrapping SVG2 Flowed Text box.',
   gradient: 'Gradient Tool (G): Drag handles or stops on canvas, click stop to recolor, double-click gradient line to insert stop.',
+  bucket: 'Paint Bucket (U): Click any enclosed visual area to flood-fill & vectorize with C++ Potrace.',
   dropper: 'Eyedropper (D): Click canvas to pick Fill color (Shift+Click for Stroke color).',
   eraser: 'Eraser (X): Drag across shapes to boolean-subtract the erased stroke via Livarot.',
   spray: 'Spray Tool (A): Select an object first, then drag to spray rotated copies across the canvas.',
+  connector: 'Connector Tool (O): Click source object, then click target object to draw a live auto-updating diagram connector.',
   measure: 'Measure Tool (M): Drag between any two points to measure exact px, mm, ΔX, ΔY, and angle.',
   page: 'Page Tool: Drag page corners to resize, drag empty area to create a new multi-page artboard.',
   zoom: 'Zoom Tool (Z): Click to zoom in, Shift+Click to zoom out.',
-  pan: 'Pan Tool (Space): Drag canvas to pan. Scroll wheel to zoom.',
+  pan: 'Pan Tool (Space): Drag canvas to pan. Two-finger pinch/pan supported on touchscreens.',
 };
 
 // Evaluate cubic Bezier at t
@@ -65,6 +70,8 @@ export function initCanvas(actions) {
   let measureLine = null;
   let inlineTextTarget = null;
   let snapReqSeq = 0;
+  const activeTouches = new Map();
+  let pinchState = null;
 
   const s2dX = (sx) => (sx - state.panX) / state.zoom;
   const s2dY = (sy) => (sy - state.panY) / state.zoom;
@@ -678,7 +685,6 @@ export function initCanvas(actions) {
       }
       ctx.setLineDash([]);
 
-      // Magenta diamond/crosshair
       ctx.strokeStyle = '#e879f9';
       ctx.lineWidth = 1.8;
       ctx.beginPath();
@@ -696,6 +702,88 @@ export function initCanvas(actions) {
       }
     }
 
+    // 11. Shape Builder Planar Regions Overlay
+    if (state.tool === 'shapebuilder' && state.shapeBuilderRegions.length > 0) {
+      ctx.save();
+      ctx.translate(state.panX, state.panY);
+      ctx.scale(state.zoom, state.zoom);
+      for (const reg of state.shapeBuilderRegions) {
+        if (!reg.path2d) reg.path2d = new Path2D(reg.d);
+        const isDel = state.shapeBuilderDeleted.has(reg.idx);
+        const isHov = reg.idx === state.shapeBuilderHover;
+        const inDrag = drag && drag.kind === 'sb-drag' && drag.idxs.includes(reg.idx);
+        if (isDel) {
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.45)';
+          ctx.strokeStyle = '#ef4444';
+        } else if (inDrag) {
+          ctx.fillStyle = drag.alt ? 'rgba(239, 68, 68, 0.55)' : 'rgba(56, 189, 248, 0.52)';
+          ctx.strokeStyle = drag.alt ? '#ef4444' : '#38bdf8';
+        } else if (isHov) {
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+          ctx.strokeStyle = '#38bdf8';
+        } else {
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.12)';
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+        }
+        ctx.lineWidth = 1.5 / state.zoom;
+        ctx.fill(reg.path2d);
+        ctx.stroke(reg.path2d);
+      }
+      if (drag && drag.kind === 'sb-drag' && drag.trail.length > 1) {
+        ctx.strokeStyle = drag.alt ? '#ef4444' : '#22d3ee';
+        ctx.lineWidth = 3 / state.zoom;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(drag.trail[0][0], drag.trail[0][1]);
+        for (let i = 1; i < drag.trail.length; i++) ctx.lineTo(drag.trail[i][0], drag.trail[i][1]);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 12. Connector Start Highlight & Flowed Text Drag Preview
+    if (state.tool === 'connector' && state.connectorStartId && state.bboxes[state.connectorStartId]) {
+      const b = state.bboxes[state.connectorStartId];
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(d2sX(b.x) - 3, d2sY(b.y) - 3, b.width * state.zoom + 6, b.height * state.zoom + 6);
+    }
+    if (drag && drag.kind === 'draw-flowtext') {
+      const x0 = d2sX(Math.min(drag.dx0, drag.dx1)), y0 = d2sY(Math.min(drag.dy0, drag.dy1));
+      const w = Math.abs(drag.dx1 - drag.dx0) * state.zoom, h = Math.abs(drag.dy1 - drag.dy0) * state.zoom;
+      ctx.strokeStyle = '#a855f7';
+      ctx.fillStyle = 'rgba(168, 85, 247, 0.14)';
+      ctx.setLineDash([4, 3]);
+      ctx.fillRect(x0, y0, w, h);
+      ctx.strokeRect(x0, y0, w, h);
+      ctx.setLineDash([]);
+    }
+
+    // 13. Real-Time Multiplayer Remote Collaborator Cursors
+    for (const peer of state.remotePeers) {
+      if (peer.x === null || peer.y === null || !isFinite(peer.x)) continue;
+      const px = d2sX(peer.x), py = d2sY(peer.y);
+      ctx.fillStyle = peer.color || '#38bdf8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(px + 11, py + 9);
+      ctx.lineTo(px + 5, py + 10);
+      ctx.lineTo(px + 2, py + 15);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '10px system-ui, sans-serif';
+      const lbl = peer.name || 'Peer';
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = peer.color || '#38bdf8';
+      ctx.fillRect(px + 10, py + 12, tw, 15);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(lbl, px + 15, py + 23);
+    }
+
     ctx.restore();
   }
 
@@ -708,29 +796,42 @@ export function initCanvas(actions) {
     drawRulers();
   }
 
-  function render() {
+  function render(dirtyRect = null) {
     if (!state.engine || !state.engine.ready) return;
     resizeCanvases();
     const w = canvas.width;
     const h = canvas.height;
+    const canDirty = Boolean(dirtyRect && state.lastFrameImageData && state.lastFrameW === w && state.lastFrameH === h);
     state.engine.scheduleRender(w, h, state.panX, state.panY, state.zoom, state.checkerboard, (frame) => {
       const rgba = new Uint8ClampedArray(frame.rgba);
-      state.lastFrameRgba = rgba;
-      state.lastFrameW = frame.w;
-      state.lastFrameH = frame.h;
-      if (frame.w === canvas.width && frame.h === canvas.height) {
-        state.lastFrameImageData = new ImageData(rgba, frame.w, frame.h);
-        ctx.putImageData(state.lastFrameImageData, 0, 0);
+      if (frame.fullW === canvas.width && frame.fullH === canvas.height) {
+        if (frame.isDirty && state.lastFrameImageData && state.lastFrameW === frame.fullW && state.lastFrameH === frame.fullH) {
+          // Patch dirty sub-rectangle into cached full-frame ImageData
+          const dst = state.lastFrameImageData.data;
+          const rowBytes = frame.w * 4;
+          for (let row = 0; row < frame.h; row++) {
+            const dstOff = ((frame.y + row) * frame.fullW + frame.x) * 4;
+            dst.set(rgba.subarray(row * rowBytes, (row + 1) * rowBytes), dstOff);
+          }
+          state.lastFrameRgba = dst;
+          ctx.putImageData(state.lastFrameImageData, 0, 0);
+        } else {
+          state.lastFrameRgba = rgba;
+          state.lastFrameW = frame.fullW;
+          state.lastFrameH = frame.fullH;
+          state.lastFrameImageData = new ImageData(rgba, frame.fullW, frame.fullH);
+          ctx.putImageData(state.lastFrameImageData, 0, 0);
+        }
       }
       drawOverlays();
       drawRulers();
 
-      document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms`;
+      document.getElementById('status-render').textContent = `${frame.dt.toFixed(1)} ms${frame.isDirty ? ' ⚡' : ''}`;
       const zSel = document.getElementById('status-zoom-select');
       const pct = Math.round(state.zoom * 100);
       const match = Array.from(zSel.options).find((o) => Math.abs(Number(o.value) * 100 - pct) < 1);
       if (match) zSel.value = match.value;
-    });
+    }, canDirty ? dirtyRect : null);
   }
 
   function fitPage() {
@@ -768,11 +869,31 @@ export function initCanvas(actions) {
       state.selectedPageId = state.pages[0].id;
     }
 
+    if (nextTool === 'shapebuilder') {
+      state.shapeBuilderGroups = [];
+      state.shapeBuilderDeleted = new Set();
+      state.shapeBuilderHover = -1;
+      if (state.selectedIds.length >= 2 && state.engine) {
+        state.shapeBuilderSourceIds = [...state.selectedIds];
+        const rJson = await state.engine.call('shapeBuilderRegions', state.selectedIds.join(','));
+        state.shapeBuilderRegions = JSON.parse(rJson || '[]');
+      } else {
+        state.shapeBuilderSourceIds = [];
+        state.shapeBuilderRegions = [];
+      }
+    } else {
+      state.shapeBuilderRegions = [];
+      state.shapeBuilderSourceIds = [];
+      state.shapeBuilderHover = -1;
+    }
+
+    if (nextTool !== 'connector') state.connectorStartId = null;
+
     const cursors = {
-      select: 'default', node: 'crosshair', rect: 'crosshair', ellipse: 'crosshair',
+      select: 'default', node: 'crosshair', shapebuilder: 'crosshair', rect: 'crosshair', ellipse: 'crosshair',
       star: 'crosshair', spiral: 'crosshair', pen: 'crosshair', pencil: 'crosshair',
-      calligraphy: 'crosshair', text: 'text', gradient: 'crosshair', dropper: 'copy',
-      eraser: 'cell', spray: 'crosshair', measure: 'crosshair', page: 'crosshair',
+      calligraphy: 'crosshair', text: 'text', gradient: 'crosshair', bucket: 'cell', dropper: 'copy',
+      eraser: 'cell', spray: 'crosshair', connector: 'crosshair', measure: 'crosshair', page: 'crosshair',
       zoom: 'zoom-in', pan: 'grab',
     };
     canvas.style.cursor = cursors[nextTool] || 'default';
@@ -881,7 +1002,8 @@ export function initCanvas(actions) {
     viewportEl.classList.remove('drop-active');
     const file = e.dataTransfer?.files?.[0];
     if (!file || !state.engine) return;
-    if (file.name.toLowerCase().endsWith('.svg') || file.type === 'image/svg+xml') {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.svg') || file.type === 'image/svg+xml') {
       const text = await file.text();
       if (await state.engine.call('loadSvg', text)) {
         state.selectedIds = [];
@@ -890,6 +1012,29 @@ export function initCanvas(actions) {
         await state.refreshUI();
         fitPage();
         state.setStatus(`Loaded dropped SVG: ${file.name}`);
+      }
+    } else if (lowerName.endsWith('.dxf')) {
+      const svg = parseDxfToSvg(await file.text());
+      if (await state.engine.call('loadSvg', svg)) {
+        state.selectedIds = [];
+        state.recordHistory(`Drop DXF ${file.name}`);
+        await state.refreshUI();
+        fitPage();
+        state.setStatus(`Imported dropped AutoCAD DXF: ${file.name}`);
+      }
+    } else if (lowerName.endsWith('.pdf') || lowerName.endsWith('.ai')) {
+      try {
+        state.setStatus(`Importing vector paths from ${file.name}…`);
+        const svg = await importPdfOrAiToSvg(await file.arrayBuffer());
+        if (await state.engine.call('loadSvg', svg)) {
+          state.selectedIds = [];
+          state.recordHistory(`Drop ${file.name}`);
+          await state.refreshUI();
+          fitPage();
+          state.setStatus(`Imported dropped PDF/AI: ${file.name}`);
+        }
+      } catch (err) {
+        state.setStatus(`PDF/AI import failed: ${err.message}`);
       }
     } else if (file.type.startsWith('image/')) {
       const reader = new FileReader();
@@ -990,19 +1135,112 @@ export function initCanvas(actions) {
     }
   }
 
-  // Pointer Events
+  function hitTestShapeBuilderRegion(docX, docY) {
+    for (let i = state.shapeBuilderRegions.length - 1; i >= 0; i--) {
+      const reg = state.shapeBuilderRegions[i];
+      if (!reg.path2d) reg.path2d = new Path2D(reg.d);
+      if (ctx.isPointInPath(reg.path2d, docX, docY)) return reg.idx;
+    }
+    return -1;
+  }
+
+  // Pointer Events (including Multi-Touch Pinch/Pan & Stylus Pressure)
   canvas.addEventListener('pointerdown', async (e) => {
     if (!state.engine || !state.engine.ready) return;
+    if (e.button === 2) return; // Right-click opens context menu
     canvas.setPointerCapture(e.pointerId);
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    // Track touch pointers for 2-finger pinch-to-zoom & pan
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, { x: sx, y: sy });
+      if (activeTouches.size === 2) {
+        const [p1, p2] = Array.from(activeTouches.values());
+        pinchState = {
+          dist: Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+          midX: (p1.x + p2.x) / 2,
+          midY: (p1.y + p2.y) / 2,
+          origZoom: state.zoom,
+          origPanX: state.panX,
+          origPanY: state.panY,
+        };
+        drag = null;
+        return;
+      }
+    }
+
     const rawDx = s2dX(sx);
     const rawDy = s2dY(sy);
 
     if (state.tool === 'pan' || e.button === 1) {
       drag = { kind: 'pan', startX: sx, startY: sy, origPanX: state.panX, origPanY: state.panY };
       canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    // Shape Builder Tool (Shift+B)
+    if (state.tool === 'shapebuilder') {
+      if (!state.shapeBuilderRegions.length) {
+        state.setStatus('Select 2+ overlapping shapes first (Shift+Click in Select tool), then activate Shape Builder.');
+        return;
+      }
+      const hitIdx = hitTestShapeBuilderRegion(rawDx, rawDy);
+      if (hitIdx >= 0) {
+        drag = { kind: 'sb-drag', idxs: [hitIdx], trail: [[rawDx, rawDy]], alt: e.altKey };
+        redrawOverlays();
+      }
+      return;
+    }
+
+    // Paint Bucket / Flood Fill -> Potrace Vector Path (U)
+    if (state.tool === 'bucket') {
+      if (!state.lastFrameRgba) return;
+      const fillRes = floodFillToMask(state.lastFrameRgba, state.lastFrameW, state.lastFrameH, sx, sy, state.bucketTolerance);
+      if (!fillRes) {
+        state.setStatus('Paint Bucket: enclosed region too small or out of bounds.');
+        return;
+      }
+      const docX = s2dX(fillRes.x), docY = s2dY(fillRes.y);
+      const docW = fillRes.w / state.zoom, docH = fillRes.h / state.zoom;
+      state.setStatus('Vectorizing flood-filled region via C++ Potrace…');
+      const id = await state.engine.callTransfer(
+        'traceBitmap',
+        [fillRes.maskRgba, fillRes.w, fillRes.h, 128, false, 2, 1.0, state.defaultFill, docX, docY, docW, docH],
+        [fillRes.maskRgba.buffer]
+      );
+      if (id) {
+        state.selectedIds = [id];
+        state.recordHistory('Paint Bucket fill');
+        await state.refreshUI();
+        render();
+        state.setStatus(`Created flood-filled vector path #${id} (${fillRes.count} px traced).`);
+      }
+      return;
+    }
+
+    // Diagram Connector Tool (O)
+    if (state.tool === 'connector') {
+      const hit = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
+      if (!hit) { state.connectorStartId = null; redrawOverlays(); return; }
+      if (!state.connectorStartId) {
+        state.connectorStartId = hit;
+        state.selectedIds = [hit];
+        await state.refreshUI();
+        redrawOverlays();
+        state.setStatus(`Connector start: #${hit}. Now click destination object.`);
+      } else if (state.connectorStartId !== hit) {
+        const cid = await state.engine.call('addConnector', state.connectorStartId, hit, state.connectorRouting, state.defaultStroke, Math.max(2, state.defaultStrokeW));
+        state.connectorStartId = null;
+        if (cid) {
+          state.selectedIds = [cid];
+          state.recordHistory('Create connector');
+          await state.refreshUI();
+          render();
+          state.setStatus(`Created live ${state.connectorRouting} connector #${cid} (auto-updates when shapes move!).`);
+        }
+      }
       return;
     }
 
@@ -1042,18 +1280,18 @@ export function initCanvas(actions) {
     if (state.tool === 'text') {
       const hit = await state.engine.call('pickAt', sx, sy, state.panX, state.panY, state.zoom);
       const hitObj = state.objects.find((o) => o.id === hit);
-      inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, sx))}px`;
-      inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, sy - 16))}px`;
-      inlineBox.classList.remove('hidden');
       if (hitObj && hitObj.isText) {
+        inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, sx))}px`;
+        inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, sy - 16))}px`;
+        inlineBox.classList.remove('hidden');
         inlineTextTarget = { mode: 'edit', id: hit, x: rawDx, y: rawDy };
         inlineInput.value = await state.engine.call('getTextContent', hit);
-      } else {
-        inlineTextTarget = { mode: 'new', x: rawDx, y: rawDy };
-        inlineInput.value = '';
+        inlineInput.focus();
+        inlineInput.select();
+        return;
       }
-      inlineInput.focus();
-      inlineInput.select();
+      // Click opens inline text; drag creates a Flowed Text Box (SVG2 shape-inside)!
+      drag = { kind: 'draw-flowtext', sx0: sx, sy0: sy, dx0: rawDx, dy0: rawDy, dx1: rawDx, dy1: rawDy, moved: false };
       return;
     }
 
@@ -1276,18 +1514,56 @@ export function initCanvas(actions) {
     const rect = canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, { x: sx, y: sy });
+      if (activeTouches.size === 2 && pinchState) {
+        const [p1, p2] = Array.from(activeTouches.values());
+        const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const midX = (p1.x + p2.x) / 2, midY = (p1.y + p2.y) / 2;
+        const nz = Math.min(16, Math.max(0.1, pinchState.origZoom * (dist / pinchState.dist)));
+        state.panX = midX - ((pinchState.midX - pinchState.origPanX) / pinchState.origZoom) * nz;
+        state.panY = midY - ((pinchState.midY - pinchState.origPanY) / pinchState.origZoom) * nz;
+        state.zoom = nz;
+        render();
+        return;
+      }
+    }
+
     cursorScreen = { x: sx, y: sy };
     const rawDx = s2dX(sx), rawDy = s2dY(sy);
     document.getElementById('status-cursor').textContent = `X: ${rawDx.toFixed(0)}  Y: ${rawDy.toFixed(0)}`;
+    if (state.collab && state.collab.isConnected) state.collab.broadcastCursor(rawDx, rawDy);
 
     if (!drag) {
-      if (state.tool === 'pen' && state.penPoints.length > 0) {
+      if (state.tool === 'shapebuilder' && state.shapeBuilderRegions.length) {
+        const hIdx = hitTestShapeBuilderRegion(rawDx, rawDy);
+        if (hIdx !== state.shapeBuilderHover) {
+          state.shapeBuilderHover = hIdx;
+          redrawOverlays();
+        }
+      } else if (state.tool === 'pen' && state.penPoints.length > 0) {
         const sn = await smartSnap(rawDx, rawDy, []);
         state.penCursor = { x: sn.x, y: sn.y };
         redrawOverlays();
       } else {
         drawRulers();
       }
+      return;
+    }
+
+    if (drag.kind === 'sb-drag') {
+      drag.trail.push([rawDx, rawDy]);
+      const hIdx = hitTestShapeBuilderRegion(rawDx, rawDy);
+      if (hIdx >= 0 && !drag.idxs.includes(hIdx)) drag.idxs.push(hIdx);
+      redrawOverlays();
+      return;
+    }
+
+    if (drag.kind === 'draw-flowtext') {
+      drag.dx1 = rawDx; drag.dy1 = rawDy;
+      if (Math.hypot(sx - drag.sx0, sy - drag.sy0) > 8) drag.moved = true;
+      redrawOverlays();
       return;
     }
 
@@ -1315,6 +1591,8 @@ export function initCanvas(actions) {
         drag.lastDocX = sn.x;
         drag.lastDocY = sn.y;
         drag.moved = true;
+        // Compute screen-space dirty rect covering old + new object bounds for partial Cairo blitting!
+        const oldB = getSelectionUnionBBox();
         for (const id of drag.ids) {
           if (state.bboxes[id]) {
             state.bboxes[id].x += mx;
@@ -1322,7 +1600,17 @@ export function initCanvas(actions) {
           }
           state.engine.call('translateObjectLive', id, mx, my);
         }
-        render();
+        const newB = getSelectionUnionBBox();
+        let dirtyRect = null;
+        if (oldB && newB) {
+          const pad = 28;
+          const x0 = Math.min(d2sX(oldB.x), d2sX(newB.x)) - pad;
+          const y0 = Math.min(d2sY(oldB.y), d2sY(newB.y)) - pad;
+          const x1 = Math.max(d2sX(oldB.x + oldB.width), d2sX(newB.x + newB.width)) + pad;
+          const y1 = Math.max(d2sY(oldB.y + oldB.height), d2sY(newB.y + newB.height)) + pad;
+          dirtyRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+        }
+        render(dirtyRect);
       }
     } else if (drag.kind === 'scale') {
       const b = drag.curBBox;
@@ -1503,10 +1791,68 @@ export function initCanvas(actions) {
   });
 
   canvas.addEventListener('pointerup', async (e) => {
+    if (e.pointerType === 'touch') {
+      activeTouches.delete(e.pointerId);
+      if (activeTouches.size < 2) pinchState = null;
+    }
     if (!drag) return;
     const finished = drag;
     drag = null;
     state.snapIndicator = null;
+
+    if (finished.kind === 'sb-drag') {
+      if (finished.idxs.length > 0 && state.shapeBuilderSourceIds.length >= 2) {
+        const groups = finished.alt ? [] : (finished.idxs.length >= 2 ? [finished.idxs] : []);
+        const del = finished.alt ? finished.idxs : [];
+        if (groups.length || del.length) {
+          const created = JSON.parse(await state.engine.call(
+            'shapeBuilderCommit',
+            state.shapeBuilderSourceIds.join(','),
+            JSON.stringify(groups),
+            JSON.stringify(del)
+          ));
+          state.selectedIds = created;
+          state.shapeBuilderSourceIds = created;
+          state.shapeBuilderRegions = created.length >= 2
+            ? JSON.parse(await state.engine.call('shapeBuilderRegions', created.join(',')))
+            : [];
+          state.recordHistory(finished.alt ? 'Shape Builder Delete' : 'Shape Builder Merge');
+          await state.refreshUI();
+          render();
+          state.setStatus(finished.alt ? `Deleted ${del.length} region(s).` : `Merged ${finished.idxs.length} region(s) via Shape Builder.`);
+        }
+      }
+      redrawOverlays();
+      return;
+    }
+
+    if (finished.kind === 'draw-flowtext') {
+      if (finished.moved) {
+        const x = Math.min(finished.dx0, finished.dx1), y = Math.min(finished.dy0, finished.dy1);
+        const w = Math.max(80, Math.abs(finished.dx1 - finished.dx0));
+        const h = Math.max(40, Math.abs(finished.dy1 - finished.dy0));
+        const id = await state.engine.call(
+          'addFlowedText', x, y, w, h,
+          'Flowed SVG2 text box wrapping automatically with Inkscape Pango layout.',
+          Math.min(state.textSize, 22), state.textFont, state.defaultFill
+        );
+        if (id) {
+          state.selectedIds = [id];
+          state.recordHistory('Create flowed text box');
+          await state.refreshUI();
+          render();
+          state.setStatus(`Created SVG2 shape-inside Flowed Text #${id}.`);
+        }
+      } else {
+        inlineBox.style.left = `${Math.min(canvas.width - 280, Math.max(8, finished.sx0))}px`;
+        inlineBox.style.top = `${Math.min(canvas.height - 80, Math.max(8, finished.sy0 - 16))}px`;
+        inlineBox.classList.remove('hidden');
+        inlineTextTarget = { mode: 'new', x: finished.dx0, y: finished.dy0 };
+        inlineInput.value = '';
+        inlineInput.focus();
+      }
+      return;
+    }
 
     if (finished.kind === 'pan') {
       canvas.style.cursor = state.tool === 'pan' ? 'grab' : 'default';
@@ -1695,7 +2041,11 @@ export function initCanvas(actions) {
       await finishPenPath(false);
     } else if (state.tool === 'select' && state.selectedIds.length === 1) {
       const obj = state.objects.find((o) => o.id === state.selectedIds[0]);
-      if (obj && obj.isShape) await setTool('node');
+      if (obj && obj.isGroup && !obj.isLayer) {
+        await actions['enter-group']();
+      } else if (obj && obj.isShape) {
+        await setTool('node');
+      }
     } else if (state.tool === 'node' && state.nodeEditId) {
       // Insert node on segment via de Casteljau subdivision
       const hit = findClosestBezierSegment(sx, sy);

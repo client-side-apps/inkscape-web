@@ -1,6 +1,10 @@
-// Dockable Inkscape Dialogs, Contextual Tool Controls (18 Tools), Palette & Status Bar (Pure JS / Async Worker)
+// Dockable Inkscape Dialogs, Contextual Tool Controls (21 Tools), Palette & Status Bar (Pure JS / Async Worker)
 import { state, PALETTE, GOOGLE_FONT_PRESETS, hexToHsl, hslToHex, subpathsToSvgD, downloadBlob } from './state.js';
 import { saveAutosave } from './persistence.js';
+import { SYMBOLS_LIBRARY, initColorWheel, traceBitmapMultiColor, exportRasterFromPngBuffer } from './pro-tools.js';
+import { PYTHON_EXTENSIONS, runPythonExtension } from './pyodide-ext.js';
+
+let hsvWheelApi = null;
 
 const LPE_SCHEMAS = {
   fillet_chamfer: {
@@ -22,6 +26,22 @@ const LPE_SCHEMAS = {
     name: 'Live Offset (Livarot)',
     fields: [
       { key: 'offset', label: 'Offset', type: 'range', min: -40, max: 60, step: 1, def: 10 },
+    ],
+  },
+  pattern_along_path: {
+    name: 'Pattern Along Path',
+    fields: [
+      { key: 'motif', label: 'Motif', type: 'select', options: ['diamond', 'triangle', 'bar'], def: 'diamond' },
+      { key: 'copies', label: 'Copies', type: 'range', min: 4, max: 48, step: 1, def: 16 },
+      { key: 'width', label: 'Size', type: 'range', min: 4, max: 40, step: 1, def: 14 },
+    ],
+  },
+  envelope: {
+    name: 'Envelope / Perspective Warp',
+    fields: [
+      { key: 'top_bend', label: 'Top', type: 'range', min: -80, max: 80, step: 2, def: -28 },
+      { key: 'bottom_bend', label: 'Bot', type: 'range', min: -80, max: 80, step: 2, def: 28 },
+      { key: 'taper', label: 'Taper', type: 'range', min: -60, max: 60, step: 2, def: 25 },
     ],
   },
   roughen: {
@@ -91,7 +111,7 @@ export function initDialogs(actions) {
     });
   });
 
-  // Paint Modes (None / Flat / Linear / Radial)
+  // Paint Modes (None / Flat / Linear / Radial / Pattern)
   document.querySelectorAll('.pm-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const mode = btn.dataset.pm;
@@ -99,6 +119,7 @@ export function initDialogs(actions) {
       document.querySelectorAll('.pm-btn').forEach((b) => b.classList.toggle('active', b === btn));
       document.getElementById('fs-flat-controls').classList.toggle('hidden', mode !== 'flat');
       document.getElementById('fs-grad-controls').classList.toggle('hidden', mode !== 'linear' && mode !== 'radial');
+      document.getElementById('fs-pat-controls').classList.toggle('hidden', mode !== 'pattern');
       document.getElementById('fs-grad-angle-row').classList.toggle('hidden', mode !== 'linear');
 
       const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
@@ -106,20 +127,38 @@ export function initDialogs(actions) {
         await applyStyleToSelection(prop, 'none', true);
       } else if (mode === 'flat') {
         await applyStyleToSelection(prop, document.getElementById('fs-color-hex').value || '#3584e4', true);
+      } else if (mode === 'pattern') {
+        await applyPatternToSelection();
       } else {
         await applyMultiStopGradient(true);
       }
     });
   });
 
-  // Flat color controls
+  async function applyPatternToSelection() {
+    if (!state.engine || !state.selectedIds.length) return;
+    const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
+    const type = document.getElementById('fs-pat-type').value;
+    const fg = document.getElementById('fs-pat-fg').value;
+    const bg = document.getElementById('fs-pat-bg').value;
+    const sc = Number(document.getElementById('fs-pat-scale').value) || 18;
+    for (const id of state.selectedIds) {
+      await state.engine.call('setPatternFill', id, prop, type, fg, bg, sc);
+    }
+    state.recordHistory(`Apply ${type} pattern`);
+    await state.refreshUI();
+    state.render();
+  }
+  document.getElementById('btn-apply-pat').addEventListener('click', applyPatternToSelection);
+
+  // Interactive HSV Color Wheel + Flat color controls
   const nativeCol = document.getElementById('fs-color-native');
   const hexInput = document.getElementById('fs-color-hex');
   const slH = document.getElementById('fs-h');
   const slS = document.getElementById('fs-s');
   const slL = document.getElementById('fs-l');
 
-  function setFlatColor(hex, commit) {
+  function setFlatColor(hex, commit, fromWheel = false) {
     if (!/^#[0-9a-f]{6}$/i.test(hex)) return;
     nativeCol.value = hex;
     hexInput.value = hex;
@@ -128,12 +167,15 @@ export function initDialogs(actions) {
     document.getElementById('fs-h-val').textContent = `${h}°`;
     document.getElementById('fs-s-val').textContent = `${s}%`;
     document.getElementById('fs-l-val').textContent = `${l}%`;
+    if (!fromWheel && hsvWheelApi) hsvWheelApi.setHex(hex);
 
     const prop = state.fsTab === 'stroke' ? 'stroke' : 'fill';
     if (prop === 'fill') state.defaultFill = hex;
     else state.defaultStroke = hex;
     applyStyleToSelection(prop, hex, commit);
   }
+
+  hsvWheelApi = initColorWheel(document.getElementById('hsv-wheel'), (hex, commit) => setFlatColor(hex, commit, true));
 
   nativeCol.addEventListener('input', (e) => setFlatColor(e.target.value, false));
   nativeCol.addEventListener('change', (e) => setFlatColor(e.target.value, true));
@@ -357,21 +399,21 @@ export function initDialogs(actions) {
     const sctx = traceSourceCanvas.getContext('2d');
     sctx.fillStyle = '#ffffff';
     sctx.fillRect(0, 0, 200, 160);
-    // Draw a crisp stylized gear + star raster emblem for instant Potrace demonstration
-    sctx.fillStyle = '#111827';
+    // Crisp multi-color emblem (works for both Monochrome & Multi-Color K-Means Potrace!)
     sctx.save();
     sctx.translate(100, 80);
+    sctx.fillStyle = '#1d4ed8';
     for (let i = 0; i < 8; i++) {
       sctx.rotate(Math.PI / 4);
       sctx.fillRect(-12, -62, 24, 24);
     }
-    sctx.beginPath();
-    sctx.arc(0, 0, 48, 0, Math.PI * 2);
-    sctx.fill();
-    sctx.fillStyle = '#ffffff';
+    sctx.beginPath(); sctx.arc(0, 0, 48, 0, Math.PI * 2); sctx.fill();
+    sctx.fillStyle = '#ec4899';
+    sctx.beginPath(); sctx.arc(0, 0, 35, 0, Math.PI * 2); sctx.fill();
+    sctx.fillStyle = '#facc15';
     sctx.beginPath();
     for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? 28 : 13;
+      const r = i % 2 === 0 ? 26 : 12;
       const a = (i * Math.PI) / 5 - Math.PI / 2;
       if (i === 0) sctx.moveTo(r * Math.cos(a), r * Math.sin(a));
       else sctx.lineTo(r * Math.cos(a), r * Math.sin(a));
@@ -383,6 +425,27 @@ export function initDialogs(actions) {
     updateTracePreview();
   }
   loadSampleTraceBitmap();
+
+  const traceModeSel = document.getElementById('trace-mode');
+  const traceColorsSl = document.getElementById('trace-colors');
+  traceModeSel.addEventListener('change', () => {
+    const isMulti = traceModeSel.value === 'multicolor';
+    document.getElementById('trace-mono-row').classList.toggle('hidden', isMulti);
+    document.getElementById('trace-colors-row').classList.toggle('hidden', !isMulti);
+    if (isMulti) {
+      const pctx = tracePreview.getContext('2d');
+      pctx.fillStyle = '#ffffff';
+      pctx.fillRect(0, 0, tracePreview.width, tracePreview.height);
+      const sc = Math.min(tracePreview.width / traceSourceCanvas.width, tracePreview.height / traceSourceCanvas.height);
+      const dw = Math.round(traceSourceCanvas.width * sc), dh = Math.round(traceSourceCanvas.height * sc);
+      pctx.drawImage(traceSourceCanvas, Math.floor((tracePreview.width - dw) / 2), Math.floor((tracePreview.height - dh) / 2), dw, dh);
+    } else {
+      updateTracePreview();
+    }
+  });
+  traceColorsSl.addEventListener('input', () => {
+    document.getElementById('trace-colors-val').textContent = traceColorsSl.value;
+  });
 
   document.getElementById('btn-trace-upload').addEventListener('click', () => document.getElementById('file-trace-input').click());
   document.getElementById('file-trace-input').addEventListener('change', (e) => {
@@ -409,6 +472,23 @@ export function initDialogs(actions) {
 
   document.getElementById('btn-trace-run').addEventListener('click', async () => {
     if (!state.engine || !traceSourceCanvas.width) return;
+    if (traceModeSel.value === 'multicolor') {
+      const k = Number(traceColorsSl.value) || 4;
+      state.setStatus(`Running ${k}-color K-Means + C++ Potrace layered vectorization…`);
+      const ids = await traceBitmapMultiColor(
+        traceSourceCanvas, k, Number(traceTurd.value), Number(traceAlpha.value),
+        state.docWidth, state.docHeight, state.engine
+      );
+      if (ids.length) {
+        state.selectedIds = ids;
+        state.recordHistory(`Multi-Color Trace (${k} layers)`);
+        await state.refreshUI();
+        state.render();
+        state.setStatus(`Traced ${k}-color vector illustration into #${ids[0]} via C++ Potrace.`);
+      }
+      return;
+    }
+
     const sctx = traceSourceCanvas.getContext('2d');
     const img = sctx.getImageData(0, 0, traceSourceCanvas.width, traceSourceCanvas.height);
     const bytes = new Uint8Array(img.data.buffer.slice(0));
@@ -539,6 +619,192 @@ export function initDialogs(actions) {
     gfContainer.appendChild(b);
   }
 
+  document.getElementById('btn-txt-flowbox').addEventListener('click', async () => {
+    if (!state.engine) return;
+    const txt = txtArea.value.trim() || 'Flowed text box automatically wrapping paragraphs inside SVG2 shape-inside using Inkscape Pango layout!';
+    const id = await state.engine.call('addFlowedText', 80, 140, 260, 160, txt, Math.min(state.textSize, 22), state.textFont, state.defaultFill);
+    if (id) {
+      state.selectedIds = [id];
+      state.recordHistory('Add Flowed Text');
+      await state.refreshUI();
+      state.render();
+      state.setStatus(`Created SVG2 Flowed Text #${id}.`);
+    }
+  });
+
+  // 7A. Numeric Transform & Create Tiled Clones
+  document.getElementById('btn-xf-move').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const dx = Number(document.getElementById('xf-dx').value) || 0;
+    const dy = Number(document.getElementById('xf-dy').value) || 0;
+    for (const id of state.selectedIds) await state.engine.call('translateObject', id, dx, dy);
+    state.recordHistory(`Move (${dx}, ${dy})`); await state.refreshUI(); state.render();
+  });
+  document.getElementById('btn-xf-scale').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const sx = (Number(document.getElementById('xf-sx').value) || 100) / 100;
+    const sy = (Number(document.getElementById('xf-sy').value) || 100) / 100;
+    for (const id of state.selectedIds) await state.engine.call('scaleObject', id, sx, sy);
+    state.recordHistory(`Scale (${Math.round(sx * 100)}%)`); await state.refreshUI(); state.render();
+  });
+  document.getElementById('btn-xf-rot').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const deg = Number(document.getElementById('xf-rot').value) || 0;
+    for (const id of state.selectedIds) await state.engine.call('rotateObject', id, deg);
+    state.recordHistory(`Rotate ${deg}°`); await state.refreshUI(); state.render();
+  });
+  document.getElementById('btn-xf-skew').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) return;
+    const skx = Number(document.getElementById('xf-skx').value) || 0;
+    const sky = Number(document.getElementById('xf-sky').value) || 0;
+    for (const id of state.selectedIds) await state.engine.call('skewObject', id, skx, sky);
+    state.recordHistory(`Skew (${skx}°, ${sky}°)`); await state.refreshUI(); state.render();
+  });
+
+  document.getElementById('btn-tc-create').addEventListener('click', async () => {
+    if (!state.engine || !state.selectedIds.length) {
+      state.setStatus('Select an object first to create Tiled Clones.');
+      return;
+    }
+    const mode = document.getElementById('tc-mode').value;
+    const rows = Number(document.getElementById('tc-rows').value) || 3;
+    const cols = Number(document.getElementById('tc-cols').value) || 4;
+    const sx = Number(document.getElementById('tc-sx').value) || 10;
+    const sy = Number(document.getElementById('tc-sy').value) || 10;
+    const scStep = Number(document.getElementById('tc-scale').value) || 0;
+    const rotStep = Number(document.getElementById('tc-rot').value) || 0;
+    const gid = await state.engine.call('createTiledClones', state.selectedIds[0], rows, cols, sx, sy, scStep, rotStep, 4, mode);
+    if (gid) {
+      state.selectedIds = [gid];
+      state.recordHistory(`Tiled Clones (${mode})`);
+      await state.refreshUI(); state.render();
+      state.setStatus(`Created ${rows}×${cols} Tiled Clones (${mode}) -> #${gid}.`);
+    }
+  });
+
+  // 7B. Symbols Library (<symbol> + <use>)
+  const symGrid = document.getElementById('symbols-grid');
+  for (const sym of SYMBOLS_LIBRARY) {
+    const btn = document.createElement('button');
+    btn.className = 'sym-btn';
+    btn.title = `Insert ${sym.name} symbol`;
+    btn.innerHTML = `<svg viewBox="${sym.vb}">${sym.inner}</svg><span>${sym.name}</span>`;
+    btn.addEventListener('click', async () => {
+      if (!state.engine) return;
+      const x = state.docWidth / 2 - 36 + (Math.random() - 0.5) * 60;
+      const y = state.docHeight / 2 - 36 + (Math.random() - 0.5) * 60;
+      const id = await state.engine.call('addSymbolInstance', sym.id, sym.inner, sym.vb, x, y, 72, 72);
+      if (id) {
+        state.selectedIds = [id];
+        state.recordHistory(`Insert symbol ${sym.name}`);
+        await state.refreshUI(); state.render();
+        state.setStatus(`Inserted <symbol> "${sym.name}" -> #${id}.`);
+      }
+    });
+    symGrid.appendChild(btn);
+  }
+
+  // 7C. Python Extensions (Pyodide CPython Runtime)
+  const pySelect = document.getElementById('py-preset-select');
+  const pyEditor = document.getElementById('py-code-editor');
+  const pyOutput = document.getElementById('py-output');
+  for (const ext of PYTHON_EXTENSIONS) {
+    const opt = document.createElement('option');
+    opt.value = ext.id; opt.textContent = ext.name;
+    pySelect.appendChild(opt);
+  }
+  pyEditor.value = PYTHON_EXTENSIONS[0].code;
+  pySelect.addEventListener('change', () => {
+    const found = PYTHON_EXTENSIONS.find((x) => x.id === pySelect.value);
+    if (found) pyEditor.value = found.code;
+  });
+  document.getElementById('btn-py-run').addEventListener('click', async () => {
+    if (!state.engine) return;
+    const btn = document.getElementById('btn-py-run');
+    btn.disabled = true;
+    try {
+      const svg = await state.engine.call('exportSvg');
+      const res = await runPythonExtension(svg, state.selectedIds, pyEditor.value, (msg) => {
+        pyOutput.textContent = msg;
+        state.setStatus(msg);
+      });
+      if (res.svg && await state.engine.call('loadSvg', res.svg)) {
+        state.recordHistory(`Python: ${pySelect.options[pySelect.selectedIndex]?.text || 'Script'}`);
+        await state.refreshUI();
+        state.render();
+        pyOutput.textContent = (res.stdout || 'Executed successfully.') + '\n✓ Applied modified SVG to SPDocument.';
+        state.setStatus('Python extension completed and updated SPDocument.');
+      }
+    } catch (err) {
+      pyOutput.textContent = `Python Error:\n${err?.message || err}`;
+      state.setStatus(`Python extension error: ${err?.message || err}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // 7D. Live Multiplayer Collaboration (BroadcastChannel + Serverless WebRTC P2P)
+  function renderCollabPeers() {
+    const list = document.getElementById('collab-peers-list');
+    const cmdBtn = document.getElementById('cmd-collab');
+    if (cmdBtn) cmdBtn.classList.toggle('active', Boolean(state.collab?.isConnected));
+    if (!list) return;
+    list.innerHTML = '';
+    if (!state.collab?.isConnected) {
+      list.innerHTML = '<p class="hint">Not connected to a room.</p>';
+      return;
+    }
+    const selfRow = document.createElement('div');
+    selfRow.className = 'history-row current';
+    selfRow.innerHTML = `<span style="color:${state.collab.peerColor}">●</span><span>${state.collab.peerName} (You)</span><span class="history-time">${state.collab.roomId || 'P2P'}</span>`;
+    list.appendChild(selfRow);
+    for (const p of state.remotePeers) {
+      const r = document.createElement('div');
+      r.className = 'history-row';
+      r.innerHTML = `<span style="color:${p.color}">●</span><span>${p.name}</span><span class="history-time">online</span>`;
+      list.appendChild(r);
+    }
+  }
+  state.renderCollabPeers = renderCollabPeers;
+
+  document.getElementById('btn-collab-join').addEventListener('click', () => {
+    const room = document.getElementById('collab-room-id').value.trim() || 'studio-1';
+    const name = document.getElementById('collab-name').value.trim() || 'Designer';
+    state.collab?.joinRoom(room, name);
+    renderCollabPeers();
+  });
+  document.getElementById('btn-collab-leave').addEventListener('click', () => {
+    state.collab?.leaveRoom();
+    renderCollabPeers();
+  });
+  document.getElementById('btn-collab-open-tab').addEventListener('click', () => {
+    const room = document.getElementById('collab-room-id').value.trim() || 'studio-1';
+    if (!state.collab?.isConnected) state.collab?.joinRoom(room, document.getElementById('collab-name').value);
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', room);
+    url.searchParams.set('fresh', '1');
+    window.open(url.toString(), '_blank');
+  });
+  const rtcBox = document.getElementById('rtc-signal-box');
+  document.getElementById('btn-rtc-offer').addEventListener('click', async () => {
+    rtcBox.value = 'Generating WebRTC Offer…';
+    rtcBox.value = await state.collab.createWebRtcOffer();
+    state.setStatus('Created WebRTC Offer token — copy & paste it into Peer tab.');
+  });
+  document.getElementById('btn-rtc-accept-offer').addEventListener('click', async () => {
+    try {
+      const ans = await state.collab.acceptWebRtcOffer(rtcBox.value);
+      rtcBox.value = ans;
+      state.setStatus('Created WebRTC Answer — send it back to Host to connect.');
+    } catch (e) { state.setStatus(`WebRTC Offer error: ${e.message}`); }
+  });
+  document.getElementById('btn-rtc-accept-answer').addEventListener('click', async () => {
+    try {
+      await state.collab.acceptWebRtcAnswer(rtcBox.value);
+      state.setStatus('Accepted WebRTC Answer — connecting peer DataChannel…');
+    } catch (e) { state.setStatus(`WebRTC Answer error: ${e.message}`); }
+  });
+
   // 7. Align & Distribute + Smart Snapping Controls
   document.querySelectorAll('[data-align]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -633,6 +899,20 @@ export function initDialogs(actions) {
     const dpi = Number(document.getElementById('export-dpi').value) || 96;
     const buf = await state.engine.exportBinary('exportPng', dpi);
     downloadBlob(new Blob([buf], { type: 'image/png' }), `inkscape-${dpi}dpi.png`);
+  });
+  document.getElementById('btn-export-webp').addEventListener('click', async () => {
+    if (!state.engine) return;
+    const dpi = Number(document.getElementById('export-dpi').value) || 96;
+    const buf = await state.engine.exportBinary('exportPng', dpi);
+    const sz = await exportRasterFromPngBuffer(buf, 'image/webp', `inkscape-${dpi}dpi.webp`);
+    state.setStatus(`Exported WebP (${(sz / 1024).toFixed(1)} KB).`);
+  });
+  document.getElementById('btn-export-jpeg').addEventListener('click', async () => {
+    if (!state.engine) return;
+    const dpi = Number(document.getElementById('export-dpi').value) || 96;
+    const buf = await state.engine.exportBinary('exportPng', dpi);
+    const sz = await exportRasterFromPngBuffer(buf, 'image/jpeg', `inkscape-${dpi}dpi.jpg`);
+    state.setStatus(`Exported JPEG (${(sz / 1024).toFixed(1)} KB).`);
   });
 
   // 10. XML Editor
@@ -1009,6 +1289,7 @@ function syncFillStrokeControls() {
     document.getElementById('fs-h-val').textContent = `${h}°`;
     document.getElementById('fs-s-val').textContent = `${s}%`;
     document.getElementById('fs-l-val').textContent = `${l}%`;
+    if (hsvWheelApi) hsvWheelApi.setHex(targetVal);
   }
 
   if (state.activeGradient && Array.isArray(state.activeGradient.stops) && state.activeGradient.stops.length >= 2) {
@@ -1265,6 +1546,22 @@ export function renderToolControls(actions) {
       renderToolControls(actions);
     }, state.textItalic);
     addBtn('Text on Path', () => actions['text-on-path']());
+  } else if (state.tool === 'shapebuilder') {
+    addBadge(`Shape Builder (${state.shapeBuilderRegions.length} regions)`);
+    addBtn('Fracture All', () => actions['path-fracture']());
+    addBtn('Flatten Z', () => actions['path-flatten']());
+    addSep();
+    addHint('Drag across regions to merge · Alt+Click/Drag to delete');
+  } else if (state.tool === 'bucket') {
+    addBadge('Paint Bucket (U)');
+    addNum('Tolerance:', state.bucketTolerance, 4, (v) => { state.bucketTolerance = Math.max(2, Math.min(120, v)); }, 2, 120);
+    addHint('Click any enclosed region to flood-fill & trace to SVG path via Potrace');
+  } else if (state.tool === 'connector') {
+    addBadge('Connector Tool (O)');
+    addBtn('Orthogonal', () => { state.connectorRouting = 'orthogonal'; renderToolControls(actions); }, state.connectorRouting === 'orthogonal');
+    addBtn('Straight', () => { state.connectorRouting = 'polyline'; renderToolControls(actions); }, state.connectorRouting === 'polyline');
+    addSep();
+    addHint(state.connectorStartId ? `Start: #${state.connectorStartId} — click target` : 'Click source object, then target object');
   } else if (state.tool === 'dropper') {
     addBadge('Eyedropper');
     addHint('Click canvas to pick Fill (Shift+Click for Stroke)');
@@ -1295,7 +1592,17 @@ export async function refreshUI(actions) {
   state.objects = snap.objects || [];
   state.selectedIds = snap.selectedIds || [];
   state.activeLayer = snap.activeLayer || '';
+  state.activeContainer = snap.activeContainer || '';
   state.pages = snap.pages || [];
+
+  // Sync Group Isolation Breadcrumb Banner
+  const crumb = document.getElementById('group-breadcrumb');
+  if (crumb) {
+    crumb.classList.toggle('hidden', !state.activeContainer);
+    if (state.activeContainer) {
+      document.getElementById('group-breadcrumb-label').textContent = `Group Isolation › #${state.activeContainer}`;
+    }
+  }
   state.guides = snap.guides || [];
   state.bboxes = snap.bboxes || {};
   state.activeLpes = snap.activeLpes || [];

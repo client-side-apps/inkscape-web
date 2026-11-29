@@ -118,6 +118,7 @@ export const state = {
   panY: 30,
   checkerboard: false,
   grayscale: false,
+  cmykProofing: false,
   showGrid: false,
   gridStep: 20,
   showRulers: true,
@@ -131,23 +132,37 @@ export const state = {
     guides: true,
     grid: false,
   },
-  snapIndicator: null,     // { x, y, kind, label, hasAlignX, alignX, hasAlignY, alignY }
+  snapIndicator: null,
 
   // Cached Worker Document Snapshot
   docWidth: 800,
   docHeight: 540,
   activeLayer: '',
+  activeContainer: '',     // Group isolation mode (<g> id)
   selectedIds: [],
   objects: [],
-  bboxes: {},              // { id: {x, y, width, height} }
-  pages: [],               // [{ id, label, x, y, width, height }]
+  bboxes: {},
+  pages: [],
   selectedPageId: null,
-  guides: [],              // [{ id, x, y, horizontal }]
+  guides: [],
   fonts: ['Noto Sans', 'Noto Serif', 'Adwaita Mono'],
-  activeLpes: [],          // [{ id, effect, is_visible, ... }]
+  activeLpes: [],
   activeStyle: '',
-  activeGradient: null,    // { type, id, x1,y1,x2,y2 | cx,cy,r, stops: [{offset, color}] }
+  activeGradient: null,
   selectedGradStop: 0,
+
+  // Pro Tools State (Shape Builder, Paint Bucket, Connector, Flowed Text, Collab)
+  shapeBuilderSourceIds: [],
+  shapeBuilderRegions: [], // [{ idx, d, cx, cy, fill, path2d? }]
+  shapeBuilderHover: -1,
+  shapeBuilderGroups: [],  // Array of Arrays of region idx
+  shapeBuilderDeleted: new Set(),
+  bucketTolerance: 28,
+  connectorRouting: 'orthogonal', // orthogonal | polyline
+  connectorStartId: null,
+  flowTextMode: false,
+  collab: null,
+  remotePeers: [],
 
   // Dialog & Paint State
   activeDialog: 'fill',
@@ -246,6 +261,12 @@ state.recordHistory = (label) => {
   state.historyIndex = state.history.length - 1;
   state.renderHistoryPanel();
   state.scheduleAutosave();
+  // Broadcast live SVG sync to collaboration peers if connected
+  if (state.collab && state.collab.isConnected && state.engine && state.engine.ready) {
+    state.engine.call('exportSvg').then((svg) => {
+      if (svg) state.collab.broadcastSvg(svg, label);
+    }).catch(() => {});
+  }
 };
 
 export function hexToHsl(hex) {

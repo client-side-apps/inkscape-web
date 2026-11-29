@@ -1,6 +1,7 @@
-// Inkscape web — Pure Vanilla JS Bootstrap (Zero Frameworks / Dedicated WASM Web Worker)
+// Inkscape web — Pure Vanilla JS Bootstrap (Zero Frameworks · Dedicated SIMD WASM Worker · Offline PWA)
 import { InkscapeEngineClient } from './js/engine-client.js';
 import { loadAutosave } from './js/persistence.js';
+import { CollabManager } from './js/collab.js';
 import { state, SAMPLES } from './js/state.js';
 import { buildActions, initMenus } from './js/menus.js';
 import { initDialogs } from './js/dialogs.js';
@@ -9,24 +10,44 @@ import { initCanvas } from './js/canvas.js';
 const loadingEl = document.getElementById('loading-overlay');
 const loadingText = document.getElementById('loading-text');
 
+// Register Offline PWA Service Worker
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
 async function boot() {
   try {
+    state.collab = new CollabManager({
+      onRemoteSvg: async (svg, peerName, label) => {
+        if (!state.engine || !state.engine.ready) return;
+        await state.engine.call('loadSvg', svg);
+        await state.refreshUI();
+        state.render();
+        state.setStatus(`Synced "${label}" from ${peerName}`);
+      },
+      onPeersChanged: (peers) => {
+        state.remotePeers = peers;
+        if (typeof state.renderCollabPeers === 'function') state.renderCollabPeers();
+        state.redrawOverlays();
+      },
+      onStatus: (msg) => state.setStatus(msg),
+    });
+
     const actions = buildActions();
     initDialogs(actions);
     initCanvas(actions);
     initMenus(actions);
 
-    loadingText.textContent = 'Starting Inkscape C++ WebAssembly Web Worker…';
+    loadingText.textContent = 'Starting Inkscape C++ SIMD WebAssembly Worker…';
     state.engine = new InkscapeEngineClient();
     const info = await state.engine.init();
 
     const ver = (info.version || 'Inkscape WASM').replace(' (WebAssembly)', '');
-    document.getElementById('version-badge').textContent = `${ver} · Worker`;
+    document.getElementById('version-badge').textContent = `${ver} · SIMD Worker`;
     if (Array.isArray(info.fonts) && info.fonts.length) {
       state.fonts = info.fonts;
     }
 
-    // Check IndexedDB autosave (skip if URL has ?fresh=1)
     const params = new URLSearchParams(window.location.search);
     const saved = params.has('fresh') ? null : await loadAutosave();
     if (saved && saved.svg) {
@@ -47,8 +68,12 @@ async function boot() {
     await state.refreshUI();
     state.fitPage();
     await state.setTool('select');
-    if (saved && saved.svg) {
-      state.setStatus('Restored autosaved document from IndexedDB (Edit → Clear Autosave to reset).');
+
+    const roomParam = params.get('room');
+    if (roomParam) {
+      const inp = document.getElementById('collab-room-id');
+      if (inp) inp.value = roomParam;
+      state.collab.joinRoom(roomParam);
     }
   } catch (err) {
     console.error('Inkscape WASM boot error:', err);
